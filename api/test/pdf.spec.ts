@@ -1,0 +1,34 @@
+import { writeFileSync } from 'node:fs';
+import { extractText, getDocumentProxy } from 'unpdf';
+import { renderPdf } from '../src/delivery/pdf.js';
+import { CONTENT } from './harness.js';
+
+const read = async (pdf: Buffer) => {
+  const { text, totalPages } = await extractText(await getDocumentProxy(new Uint8Array(pdf)));
+  return { pages: text, all: text.join('\n').replace(/\s+/g, ' '), totalPages };
+};
+const base = { client_name: 'Ọlámídé Adébáyọ̀', company_name: 'Café Ṣọlá', salesperson_name: 'Sam', date_of_call: '2026-12-20', content: CONTENT };
+
+describe('PDF (25)', () => {
+  it('prints ₦ and accented names, with every section', async () => {
+    const pdf = await renderPdf({ ...base, content: { ...CONTENT, pricing: 'The estimated cost is ₦4,500,000.' } });
+    const { all, totalPages } = await read(pdf);
+    expect(all).toContain('₦4,500,000');
+    expect(all).toContain('Café Ṣọlá');
+    expect(all).toContain('20 December 2026');
+    expect(all).toMatch(/Introduction.*Project scope.*Recommended approach.*Deliverables.*Timeline.*Pricing.*Next steps/);
+    expect(totalPages).toBeLessThanOrEqual(2);
+    if (process.env.PDF_OUT) writeFileSync(process.env.PDF_OUT, pdf);
+  });
+  it('flows long text over pages without losing any, and numbers them', async () => {
+    const long = Array.from({ length: 60 }, (_, i) => `- Item ${i + 1} ${'with plenty of detail '.repeat(8)}`).join('\n');
+    const pdf = await renderPdf({ ...base, content: { ...CONTENT, deliverables: long } });
+    const { pages, all, totalPages } = await read(pdf);
+    expect(totalPages).toBeGreaterThan(2);
+    for (let i = 1; i <= 60; i++) expect(all).toContain(`Item ${i} with`);
+    pages.forEach((page, i) => expect(page).toContain(`Page ${i + 1} of ${totalPages}`));
+    const bodies = pages.map((page) => page.replace(/Koya Talent\s+·.*$/s, '').trim());
+    bodies.forEach((body, i) => expect(body.length, `page ${i + 1}`).toBeGreaterThan(20)); // no blank pages
+    if (process.env.PDF_OUT) writeFileSync(process.env.PDF_OUT.replace('.pdf', '-long.pdf'), pdf);
+  });
+});

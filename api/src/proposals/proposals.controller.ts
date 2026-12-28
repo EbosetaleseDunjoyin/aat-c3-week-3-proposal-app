@@ -1,0 +1,176 @@
+import {
+  BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Put, StreamableFile, UploadedFile, UseInterceptors,
+} from '@nestjs/common';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { z } from 'zod';
+import { CurrentUser, Public, Require } from '../auth/guard.js';
+import type { User } from '../auth/permissions.js';
+import { MAX_TEXT, ProposalsService } from './proposals.service.js';
+import { SECTION_KEYS } from './sections.js';
+
+const line = z.string().trim().max(200).regex(/^[^\r\n]*$/, 'must be one line');
+const text = z.string().trim().max(10_000);
+const Intake = z.object({
+  client_name: line.min(1, 'is required'),
+  client_email: line.toLowerCase().pipe(z.union([z.literal(''), z.email()], 'must be a valid email address')),
+  company_name: line.min(1, 'is required'),
+  date_of_call: z.union([z.iso.date(), z.literal('').transform(() => null), z.null()]),
+  salesperson_name: line,
+  client_needs_summary: text,
+  project_scope: text,
+  goals_and_objectives: text,
+  recommended_services: text,
+  proposed_timeline: text,
+  estimated_pricing: text,
+}).partial();
+const NewProposal = Intake.required({ client_name: true, company_name: true });
+const Version = z.object({ version: z.int() });
+const EditIntake = Intake.extend(Version.shape);
+const Section = z.enum(SECTION_KEYS);
+const SaveSection = Version.extend({ text: z.string().trim().min(1, 'cannot be empty').max(20_000) });
+const Regenerate = z.object({ instruction: z.string().trim().max(2_000).default('') });
+const Comment = Version.extend({ comment: z.string().trim().min(1, 'Say what needs to change').max(5_000) });
+const Outcome = z.object({ outcome: z.enum(['sent', 'not_sent']) });
+const PastedText = z.object({ name: line.min(1).default('Pasted notes'), text: z.string().trim().min(1, 'is empty').max(MAX_TEXT) });
+
+const pdfFile = (pdf: Buffer, company: string) =>
+  new StreamableFile(pdf, {
+    type: 'application/pdf',
+    disposition: `inline; filename="${company.replace(/[^\w -]+/g, '').trim() || 'Koya'} proposal.pdf"`,
+  });
+
+@Controller('proposals')
+export class ProposalsController {
+  constructor(private readonly proposals: ProposalsService) {}
+
+  @Get()
+  list(@CurrentUser() user: User) {
+    return this.proposals.list(user);
+  }
+
+  @Post()
+  @Require('proposal.write')
+  create(@CurrentUser() user: User, @Body() body: unknown) {
+    return this.proposals.create(user, NewProposal.parse(body));
+  }
+
+  @Get(':id')
+  detail(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.proposals.detail(user, id);
+  }
+
+  @Get(':id/pdf')
+  async pdf(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return pdfFile(await this.proposals.previewPdf(user, id), 'Preview');
+  }
+
+  @Patch(':id')
+  @Require('proposal.write')
+  editIntake(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const { version, ...input } = EditIntake.parse(body);
+    return this.proposals.editIntake(user, id, version, input);
+  }
+
+  @Post(':id/materials')
+  @Require('proposal.write')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 4 * 1024 * 1024, files: 1 } }))
+  addMaterial(
+    @CurrentUser() user: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @UploadedFile() file: Express.Multer.File | undefined,
+    @Body() body: unknown,
+  ) {
+    if (!file) return this.proposals.addMaterial(user, id, PastedText.parse(body));
+    // Browsers send UTF-8 file names, which multer reads as latin1
+    const name = Buffer.from(file.originalname, 'latin1').toString('utf8').slice(0, 200);
+    if (!file.size) throw new BadRequestException(`${name} is empty.`);
+    return this.proposals.addMaterial(user, id, { name, file: file.buffer });
+  }
+
+  @Delete(':id/materials/:materialId')
+  @Require('proposal.write')
+  removeMaterial(
+    @CurrentUser() user: User,
+    @Param('id', ParseUUIDPipe) id: string,
+    @Param('materialId', ParseUUIDPipe) materialId: string,
+  ) {
+    return this.proposals.removeMaterial(user, id, materialId);
+  }
+
+  @Post(':id/generate')
+  @Require('proposal.write')
+  generate(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.proposals.generate(user, id, Version.parse(body).version);
+  }
+
+  @Post(':id/sections/:section/regenerate')
+  @Require('proposal.write')
+  regenerate(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Param('section') section: string, @Body() body: unknown) {
+    return this.proposals.regenerate(user, id, Section.parse(section), Regenerate.parse(body ?? {}).instruction);
+  }
+
+  @Put(':id/sections/:section')
+  @Require('proposal.write')
+  saveSection(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Param('section') section: string, @Body() body: unknown) {
+    const { version, text } = SaveSection.parse(body);
+    return this.proposals.saveSection(user, id, version, Section.parse(section), text);
+  }
+
+  @Post(':id/submit')
+  @Require('proposal.write')
+  submit(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.proposals.submit(user, id, Version.parse(body).version);
+  }
+
+  @Post(':id/request-changes')
+  @Require('proposal.review')
+  requestChanges(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const { version, comment } = Comment.parse(body);
+    return this.proposals.requestChanges(user, id, version, comment);
+  }
+
+  @Post(':id/approve')
+  @Require('proposal.review')
+  approve(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.proposals.approve(user, id, Version.parse(body).version);
+  }
+
+  @Post(':id/reopen')
+  @Require('proposal.write')
+  reopen(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.proposals.reopen(user, id);
+  }
+
+  @Post(':id/send')
+  @Require('proposal.write')
+  send(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.proposals.send(user, id);
+  }
+
+  @Post(':id/resolve-delivery')
+  @Require('proposal.write')
+  resolveDelivery(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    return this.proposals.resolveDelivery(user, id, Outcome.parse(body).outcome);
+  }
+}
+
+/** What a client can reach with the private link from their email. */
+@Public()
+@Controller('public')
+export class PublicController {
+  constructor(private readonly proposals: ProposalsService) {}
+
+  @Get(':token')
+  @Header('Cache-Control', 'private, no-store')
+  view(@Param('token') token: string) {
+    return this.proposals.publicView(token);
+  }
+
+  @Get(':token/pdf')
+  @Header('Cache-Control', 'private, no-store')
+  @Header('X-Robots-Tag', 'noindex')
+  async pdf(@Param('token') token: string) {
+    const { pdf, company_name } = await this.proposals.publicPdf(token);
+    return pdfFile(pdf, company_name);
+  }
+}
