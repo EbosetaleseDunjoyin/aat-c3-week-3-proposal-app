@@ -292,7 +292,7 @@ export class ProposalsService {
     const p = await this.change(user, id, { from: ['approved'], event: { action: 'send', step: 'started' } }, () => ({
       status: 'sending', pdf_path: pdfPath, last_error: null,
     }));
-    const done = (step: string, detail: string) => this.log(this.db, user, id, { action: 'send', step, detail });
+    const done = (step: string, detail = '') => this.log(this.db, user, id, { action: 'send', step, detail });
 
     let step = 'pdf';
     try {
@@ -300,7 +300,7 @@ export class ProposalsService {
       await done('pdf', `${Math.ceil(pdf.length / 1024)} KB`);
       step = 'storage';
       await this.files.put(pdfPath, pdf, 'application/pdf');
-      await done('storage', pdfPath);
+      await done('storage');
       step = 'email';
       await this.mailer.send({ ...clientEmail(p), replyTo: owner.rows[0].email });
     } catch (error) {

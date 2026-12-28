@@ -39,6 +39,7 @@ export const INTAKE = {
 /** Real Postgres in memory. Set failOn to make matching SQL fail as if the database had. */
 class TestDb extends Db {
   failOn: RegExp | null = null;
+  private gate: { size: number; waiting: (() => void)[] } | null = null;
   constructor(readonly pg: PGlite) {
     super();
   }
@@ -53,7 +54,20 @@ class TestDb extends Db {
   query<T>(sql: string, params?: unknown[]) {
     return this.guard(this.pg as unknown as Queryable).query<T>(sql, params);
   }
-  tx<T>(work: (q: Queryable) => Promise<T>): Promise<T> {
+  /** Hold the next n transactions until all n are ready, so they truly race. */
+  raceNext(n: number) {
+    this.gate = { size: n, waiting: [] };
+  }
+  async tx<T>(work: (q: Queryable) => Promise<T>): Promise<T> {
+    const gate = this.gate;
+    if (gate) {
+      await new Promise<void>((go) => {
+        gate.waiting.push(go);
+        if (gate.waiting.length < gate.size) return;
+        this.gate = null;
+        gate.waiting.forEach((release) => release());
+      });
+    }
     return this.pg.transaction((t) => work(this.guard(t as unknown as Queryable))) as Promise<T>;
   }
 }
@@ -121,7 +135,7 @@ class FakeMailer extends Mailer {
 }
 
 export async function start() {
-  process.env.WEB_URL = 'https://proposals.example';
+  process.env.WEB_URL ??= 'https://proposals.example';
   const pg = await PGlite.create({ parsers: { 1082: (v: string) => v } });
   // The parts of Supabase the schema relies on
   await pg.exec(`

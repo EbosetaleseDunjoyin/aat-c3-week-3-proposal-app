@@ -1,12 +1,46 @@
-# Week 3: AI Proposal / Document Application
+# Koya proposals
 
-This folder contains the Week 3 project brief and the reference assets for the build.
+Turns discovery-call notes into a client proposal. Claude writes the draft, a salesperson revises it, an approver approves it, and the client gets a private link by email. Every step is logged.
 
-## Files
+- [One-page documentation](docs/documentation.md)
+- [Testing evidence](docs/testing-evidence.md)
+- [Design and decisions](docs/design.md)
+- [Project brief](PRD.md) and its reference files in `assets/`
 
-- `PRD.md`: the project brief
-- `assets/intake-form-fields.md`: the intake fields from the proposal request form
-- `assets/proposal-template.md`: the proposal structure students can adapt
-- `assets/client-email-template.md`: the client email structure students can adapt
+`web/` is the Next.js app, `api/` is the NestJS API, and `supabase/schema.sql` is the database.
 
-Start with `PRD.md`, then use the files in `assets/` as reference material for the application.
+## Try it without any accounts
+
+Needs Node 22 or later. The database is in memory, Claude's answers are canned, and emails are printed instead of sent.
+
+```bash
+cd api && npm install && npm run preview     # terminal 1
+cd web && npm install && npm run preview     # terminal 2
+```
+
+Open http://localhost:3000 and sign in with the password `preview` as `sam@koya.example` (salesperson), `ava@koya.example` (approver) or `ada@koya.example` (admin). A client email that starts with `fail` shows what a delivery failure looks like.
+
+## Set it up for real
+
+1. **Supabase.** Create a project and run `supabase/schema.sql` in the SQL Editor. Under Authentication, turn off new sign-ups.
+2. **First admin.** In Authentication → Users, add yourself with a password. Then run this in the SQL Editor:
+   ```sql
+   insert into profiles (user_id, full_name, email, role)
+   select id, 'Your Name', email, 'admin' from auth.users where email = 'you@example.com';
+   ```
+   Add everyone else from the Team page.
+3. **Gmail.** Turn on 2-step verification for the sending account and create an [app password](https://myaccount.google.com/apppasswords).
+4. **Settings.** Copy `api/.env.example` to `api/.env` and `web/.env.example` to `web/.env.local`, and fill them in.
+5. **Run.** `npm run dev` in `api/` (port 4000) and in `web/` (port 3000).
+
+## Tests
+
+| Command | What it checks |
+|---|---|
+| `npm test` in `api/` | The whole API against an in-memory Postgres, with Claude, Gmail and storage made to fail on purpose |
+| `npm run test:e2e` in `web/` | The main journeys in a browser, in preview mode. First run `npx playwright install --only-shell chromium` |
+| `npm run test:live` in `api/` | Five real Claude calls. Needs `api/.env` and costs money |
+
+## Deploy to Vercel
+
+Create two projects from this repository, one with the root directory `api` and one with `web`. Add the same settings as in the env files. In the API project, `WEB_URL` is the web app's address. In the web project, `NEXT_PUBLIC_API_URL` is the API's address.

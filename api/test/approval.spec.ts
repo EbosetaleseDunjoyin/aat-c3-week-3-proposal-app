@@ -63,6 +63,7 @@ describe('approve and send (6, 9)', () => {
   });
   it('sends one email when approve is clicked twice or by two people (15)', async () => {
     const p = await t.proposal(t.sam, 'pending');
+    t.db.raceNext(3);
     const results = await Promise.all(
       [t.ava, t.ada, t.ava].map((who) => who.post(`/proposals/${p.id}/approve`, { version: p.version })),
     );
@@ -148,6 +149,16 @@ describe('failures name the step and stay safe (7, 16, 17)', () => {
     expect((await t.sam.post(`/proposals/${p.id}/send`).expect(201)).body).toMatchObject({ status: 'sent', last_error: null });
     expect(t.mailer.sent).toHaveLength(1);
     await t.sam.post(`/proposals/${p.id}/send`).expect(409);
+    expect(t.mailer.sent).toHaveLength(1);
+  });
+  it('15: Send again clicked by several people at once sends one email', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    t.mailer.error = new MailError('rejected', false);
+    await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
+    t.mailer.error = null;
+    t.db.raceNext(3);
+    const results = await Promise.all([t.sam, t.ada, t.sam].map((who) => who.post(`/proposals/${p.id}/send`)));
+    expect(results.map((r) => r.status).sort()).toEqual([201, 409, 409]);
     expect(t.mailer.sent).toHaveLength(1);
   });
   it('7d: when the log cannot be written, the approval is undone and nothing is sent', async () => {
