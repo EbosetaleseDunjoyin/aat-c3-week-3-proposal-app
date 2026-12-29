@@ -1,6 +1,6 @@
 # Testing evidence
 
-**Status on 28 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail and file storage. Live results with real Claude, Gmail and Supabase are **not done yet** and are marked "Pending".
+**Status on 29 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail and file storage. They also pass through the production database code on a real Postgres server. Live results with real Claude, Gmail and Supabase are **not done yet** and are marked "Pending".
 
 ## PRD scenarios
 
@@ -36,9 +36,21 @@
 | 23 | Oversized, unsupported or mislabelled files | Pass: refused with a reason |
 | 24 | A guessed private link, or one opened before sending | Pass: not found, no internal data |
 | 25 | ₦, accented names and long text in the PDF | Pass |
+| 26 | The database drops a connection, idle or in the middle of a change | Pass: the API keeps running |
+| 27 | Submit with a new client email typed but not saved | Pass: blocked, and says what to save |
+| 28 | Money written as NGN4,500,000, N4.5m or USD500, or matching only the call date | Pass: flagged |
+| 29 | A price given in another box, or missing from the attached text | Pass: kept, or replaced with a question |
+| 30 | Opening the call details while a section has unsaved text | Pass: the text is still there |
+| 31 | Downloading the PDF before approval | Pass: every page says "Draft, not approved" |
+| 32 | A removed team member uses the app | Pass: refused at once, and can be restored |
+| 33 | The API starts on Vercel with a localhost link address | Pass: refuses to start |
 
 ## Problems the tests found
 
 - **Possible duplicate emails.** The mail library reports a dropped connection the same way before and after a message is handed over. The first version could have treated a delivered email as unsent. It now checks the connection first and treats later failures as "may have been sent".
 - **A test that proved nothing.** The first test for simultaneous sending still passed when the protection was removed. It now forces the requests to overlap, and fails without the protection.
 - **Hidden recipient.** On a short window, the approval dialog opened scrolled past the client's address. The address and the button now always show together.
+
+## Problems a later review found
+
+Cases 26 to 33 came from reviewing the finished code. Each problem was reproduced before it was fixed. The most serious were a dropped database connection stopping the whole API, and a corrected client email being ignored because it had not been saved.

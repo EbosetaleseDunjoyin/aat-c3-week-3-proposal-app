@@ -54,6 +54,17 @@ describe('users and roles', () => {
     await t.ada.patch(`/users/${body.id}`, { role: 'salesperson' }).expect(200);
     await t.as(body.id).post('/proposals', { client_name: 'A', company_name: 'B' }).expect(201);
   });
+  it('shuts out someone who has been removed, at once, and can let them back in', async () => {
+    const p = await t.proposal(t.sue);
+    await t.ada.patch(`/users/${t.sue.id}`, { role: 'removed' }).expect(200);
+    for (const path of ['/me', '/proposals', `/proposals/${p.id}`]) {
+      expect((await t.sue.get(path).expect(403)).body.message).toMatch(/removed/);
+    }
+    await t.ada.get(`/proposals/${p.id}`).expect(200); // their work stays
+    await t.ada.patch(`/users/${t.sue.id}`, { role: 'salesperson' }).expect(200);
+    await t.sue.get('/me').expect(200);
+    await t.ada.post('/users', { ...person, email: 'x@koya.example', role: 'removed' }).expect(400);
+  });
   it('removes the login again when the profile cannot be saved', async () => {
     t.db.failOn = /insert into profiles/;
     await t.ada.post('/users', { ...person, email: 'other@koya.example' }).expect(500);

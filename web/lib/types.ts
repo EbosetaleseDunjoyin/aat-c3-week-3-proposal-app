@@ -21,7 +21,7 @@ export const STATUS: Record<Status, string> = {
   sent: 'Sent',
 };
 
-export type Role = 'salesperson' | 'approver' | 'admin';
+export type Role = 'salesperson' | 'approver' | 'admin' | 'removed';
 export interface User {
   id: string;
   full_name: string;
@@ -85,6 +85,7 @@ export interface Proposal extends Intake {
     blockers: string[];
     open_gaps: { section: SectionKey; question: string }[];
     unmatched_figures: { section: SectionKey; figure: string }[];
+    unsourced_timeline: boolean;
     unchecked_files: string[];
   };
 }

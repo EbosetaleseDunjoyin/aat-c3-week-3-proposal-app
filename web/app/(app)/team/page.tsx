@@ -58,6 +58,7 @@ export default function Team() {
                         onChange={(e) => run(() => api.patch(`/users/${u.id}`, { role: e.target.value }), `${u.full_name} is now ${e.target.value}.`)}
                       >
                         {ROLES.map((r) => <option key={r}>{r}</option>)}
+                        <option value="removed">removed, no access</option>
                       </select>
                     )}
                   </td>
@@ -67,6 +68,7 @@ export default function Team() {
           </table>
         </div>
       )}
+      <p className="muted">When someone leaves, set their role to removed. They lose access at once, and their proposals stay.</p>
       <h2>Add someone</h2>
       <form className="narrow" onSubmit={add}>
         <div className="pair">

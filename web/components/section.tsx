@@ -1,5 +1,5 @@
 'use client';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api, errorText } from '@/lib/api';
 import { type Proposal, type SectionKey, SECTIONS } from '@/lib/types';
 import { Prose } from './prose';
@@ -9,9 +9,10 @@ interface Props {
   section: SectionKey;
   editable: boolean;
   onChange: (p: Proposal) => void;
+  onUnsaved: (what: string, unsaved: boolean) => void;
 }
 
-export function Section({ proposal: p, section, editable, onChange }: Props) {
+export function Section({ proposal: p, section, editable, onChange, onUnsaved }: Props) {
   const text = p.content![section];
   const [mode, setMode] = useState<'read' | 'edit' | 'rewrite'>('read');
   const [draft, setDraft] = useState('');
@@ -21,6 +22,10 @@ export function Section({ proposal: p, section, editable, onChange }: Props) {
   const [error, setError] = useState('');
 
   const title = SECTIONS[section];
+  // Anything open counts: typed text, an instruction, or a suggestion nobody has accepted yet
+  const open = mode !== 'read';
+  useEffect(() => onUnsaved(title, open), [onUnsaved, title, open]);
+
   const questions = p.checks.open_gaps.filter((g) => g.section === section);
   const figures = p.checks.unmatched_figures.filter((f) => f.section === section).map((f) => f.figure);
 
@@ -111,6 +116,9 @@ export function Section({ proposal: p, section, editable, onChange }: Props) {
       {error && <p className="error" role="alert">{error}</p>}
 
       {questions.map((g) => <p className="margin-note" key={g.question}>{g.question}</p>)}
+      {section === 'timeline' && p.checks.unsourced_timeline && (
+        <p className="margin-note">No timeline is entered in the call details. Check that this one was agreed.</p>
+      )}
       {figures.length > 0 && (
         <p className="margin-note">
           Check {figures.join(', ')}. {figures.length > 1 ? 'These are' : 'This is'} not in the call details

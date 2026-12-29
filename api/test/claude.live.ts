@@ -39,7 +39,7 @@ describe.concurrent('live Claude', () => {
     expect(hasMarker(raw.content.pricing)).toBe(true);
     expect(hasMarker(raw.content.timeline)).toBe(true);
     expect(unmatchedFigures(raw.content, Object.values(partial))).toEqual([]);
-    const { gaps } = enforceGaps(raw.content, raw.gaps, partial, false);
+    const { gaps } = enforceGaps(raw.content, raw.gaps, partial, []);
     expect(gaps.map((g) => g.section)).toEqual(expect.arrayContaining(['pricing', 'timeline']));
   });
 

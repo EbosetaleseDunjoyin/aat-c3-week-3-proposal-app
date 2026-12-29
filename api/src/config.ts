@@ -14,4 +14,7 @@ export function env(name: (typeof REQUIRED)[number]): string {
 export function checkEnv() {
   const missing = REQUIRED.filter((name) => !process.env[name]);
   if (missing.length) throw new Error(`Missing environment variables: ${missing.join(', ')}. See api/.env.example.`);
+  if (process.env.VERCEL && /localhost|127\.0\.0\.1/.test(env('WEB_URL'))) {
+    throw new Error('WEB_URL points to localhost, so the links emailed to clients would not open. Set it to the web app’s address.');
+  }
 }

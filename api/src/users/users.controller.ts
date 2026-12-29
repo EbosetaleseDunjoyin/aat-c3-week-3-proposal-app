@@ -8,7 +8,7 @@ import { Db } from '../db.js';
 const NewUser = z.object({
   full_name: z.string().trim().min(1).max(200),
   email: z.string().trim().toLowerCase().pipe(z.email()),
-  role: z.enum(ROLES),
+  role: z.enum(ROLES).exclude(['removed']),
   password: z.string().min(10, 'must be at least 10 characters').max(72),
 });
 const RoleChange = z.object({ role: z.enum(ROLES) });

@@ -15,12 +15,14 @@ const STEP: Record<string, string> = {
 
 interface Props {
   proposal: Proposal;
+  /** What is open and not saved yet. The API cannot know about it. */
+  unsaved: string[];
   onChange: (p: Proposal) => void;
   reload: () => Promise<void>;
 }
 
 /** What has to happen next, and the buttons for it. The API makes the same checks. */
-export function NextStep({ proposal: p, onChange, reload }: Props) {
+export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
   const me = useMe();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -68,8 +70,9 @@ export function NextStep({ proposal: p, onChange, reload }: Props) {
           ) : (
             <p>Read it through, then send it to an approver. The text is locked while they review it.</p>
           )}
+          {unsaved.length > 0 && <p role="status"><strong>Save or close {unsaved.join(' and ')} first</strong>, so nothing you typed is left out.</p>}
           {canWrite && p.content && (
-            <button className="primary" disabled={!!busy || p.checks.blockers.length > 0} onClick={() => act('submit', 'submit', { version: p.version })}>
+            <button className="primary" disabled={!!busy || p.checks.blockers.length > 0 || unsaved.length > 0} onClick={() => act('submit', 'submit', { version: p.version })}>
               {busy === 'submit' ? 'Working…' : 'Submit for approval'}
             </button>
           )}

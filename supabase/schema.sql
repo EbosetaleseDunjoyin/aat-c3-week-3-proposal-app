@@ -5,7 +5,7 @@ create table if not exists profiles (
   user_id    uuid primary key references auth.users (id),
   full_name  text not null,
   email      text not null unique,
-  role       text not null check (role in ('salesperson', 'approver', 'admin')),
+  role       text not null check (role in ('salesperson', 'approver', 'admin', 'removed')),
   created_at timestamptz not null default now()
 );
 

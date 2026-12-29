@@ -9,6 +9,7 @@ const BOLD = fileURLToPath(new URL('../../assets/IBMPlexSans-SemiBold.ttf', impo
 const INK = '#1c2230';
 const MUTED = '#5d6675';
 const ACCENT = '#0b5d4e';
+const WARNING = '#b3261e';
 
 export interface PdfInput {
   client_name: string;
@@ -16,6 +17,7 @@ export interface PdfInput {
   salesperson_name: string;
   date_of_call: string | null;
   content: Content;
+  draft: boolean;
 }
 
 export function renderPdf(p: PdfInput): Promise<Buffer> {
@@ -66,6 +68,7 @@ export function renderPdf(p: PdfInput): Promise<Buffer> {
       doc.page.margins.bottom = 0; // otherwise writing in the footer adds a page
       doc.font(REGULAR).fontSize(8.5).fillColor(MUTED)
         .text(`Koya Talent  ·  ${p.company_name}  ·  Page ${i + 1} of ${count}`, 64, doc.page.height - 44, { lineBreak: false });
+      if (p.draft) doc.font(BOLD).fontSize(10).fillColor(WARNING).text('Draft, not approved', 64, 32, { lineBreak: false });
     }
     doc.end();
   });

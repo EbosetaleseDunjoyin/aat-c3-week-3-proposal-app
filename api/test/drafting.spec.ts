@@ -61,6 +61,22 @@ describe('missing information (2, 18)', () => {
   });
 });
 
+describe('what the salesperson is asked to check', () => {
+  it('does not accept a price because the call date has the same number', async () => {
+    t.writer.draft.content = { ...CONTENT, pricing: 'The cost is $20 per person.' };
+    const p = await t.proposal(t.sam); // the call was on 2026-12-20
+    expect(p.checks.unmatched_figures).toEqual([{ section: 'pricing', figure: '$20' }]);
+  });
+  it('flags a timeline that is not in the call details, until one is entered', async () => {
+    let p = await t.proposal(t.sam, 'intake', { ...INTAKE, proposed_timeline: '' });
+    await t.sam.post(`/proposals/${p.id}/materials`, { name: 'Logo brief', text: 'The logo is green.' }).expect(201);
+    p = (await t.sam.post(`/proposals/${p.id}/generate`, { version: p.version }).expect(201)).body;
+    expect(p.checks.unsourced_timeline).toBe(true);
+    p = (await t.sam.patch(`/proposals/${p.id}`, { version: p.version, proposed_timeline: '8 weeks' }).expect(200)).body;
+    expect(p.checks.unsourced_timeline).toBe(false);
+  });
+});
+
 describe('supporting material (3, 23)', () => {
   it('passes text and PDFs to the writer and records what was used', async () => {
     t.writer.draft.materials_used = [{ name: 'notes.txt', how: 'Quoted the 40-person rollout in scope.' }];

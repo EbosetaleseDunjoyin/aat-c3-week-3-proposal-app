@@ -22,32 +22,53 @@ export const INTAKE_FIELDS = [
   'client_name', 'client_email', 'company_name', 'date_of_call', 'salesperson_name', 'client_needs_summary',
   'project_scope', 'goals_and_objectives', 'recommended_services', 'proposed_timeline', 'estimated_pricing',
 ] as const;
+/** The boxes that can state a price. A number in a name, an email or the call date is not one. */
+const FACT_FIELDS = [
+  'client_needs_summary', 'project_scope', 'goals_and_objectives', 'recommended_services', 'proposed_timeline', 'estimated_pricing',
+] as const;
 export type Intake = Record<(typeof INTAKE_FIELDS)[number], string | null>;
 
 const MARKER = /\[To be confirmed\b[^\]]*\]?/i;
 export const hasMarker = (text: string) => MARKER.test(text);
 
-// The two facts a client will hold us to. With no source for them, whatever Claude wrote is a guess.
-const MUST_HAVE_SOURCE: { field: keyof Intake; section: SectionKey; question: string }[] = [
-  { field: 'proposed_timeline', section: 'timeline', question: 'What timeline did you agree or want to propose?' },
-  { field: 'estimated_pricing', section: 'pricing', question: 'What price or price range should this proposal quote?' },
+/** What the writer was given that code can read. A PDF has no text here. */
+export const sourcesOf = (intake: Pick<Intake, (typeof FACT_FIELDS)[number]>, materials: { text?: string | null }[]) => [
+  ...FACT_FIELDS.map((f) => intake[f] ?? ''),
+  ...materials.map((m) => m.text ?? ''),
 ];
 
-/** Replace unsupported timeline or pricing with a marker, and make sure each has a question. */
-export function enforceGaps(content: Content, gaps: Gap[], intake: Intake, hasMaterials: boolean) {
+/**
+ * A client will hold us to the price and the timeline. When either has no source, whatever Claude wrote is a guess:
+ * replace it with a marker, and make sure there is a question for it.
+ */
+export function enforceGaps(content: Content, gaps: Gap[], intake: Intake, materials: { text?: string }[]) {
   const result = { content: { ...content }, gaps: [...gaps] };
-  if (hasMaterials) return result;
-  for (const { field, section, question } of MUST_HAVE_SOURCE) {
-    if (intake[field]?.trim() || hasMarker(content[section])) continue;
+  const ask = (section: SectionKey, question: string) => {
+    if (hasMarker(content[section])) return;
     result.content[section] = `[To be confirmed: ${SECTIONS[section].toLowerCase()}]`;
     if (!gaps.some((g) => g.section === section)) result.gaps.push({ section, question });
+  };
+
+  // Code cannot compare timelines, so with an attachment the text stays and people are asked to check it.
+  if (!intake.proposed_timeline?.trim() && !materials.length) ask('timeline', 'What timeline did you agree or want to propose?');
+
+  if (!intake.estimated_pricing?.trim() && !materials.some((m) => m.text === undefined)) {
+    const invented = unmatchedFigures(content, sourcesOf(intake, materials)).some((f) => f.section === 'pricing');
+    const hasFigure = content.pricing.search(MONEY) >= 0;
+    if (invented || (!hasFigure && !materials.length)) ask('pricing', 'What price or price range should this proposal quote?');
   }
   return result;
 }
 
-const MONEY =
-  /(?:[$€£₦]|\b(?:USD|EUR|GBP|NGN)\b)\s?(\d[\d,]*(?:\.\d+)?)\s?(k|m|thousand|million)?\b|\b(\d[\d,]*(?:\.\d+)?)\s?(k|m|thousand|million)?\s?(?:dollars|euros|pounds|naira|USD|EUR|GBP|NGN)\b/gi;
-const NUMBER = /(\d[\d,]*(?:\.\d+)?)\s?(k|m|thousand|million)?\b/gi;
+const DIGITS = String.raw`(\d+(?:,\d+)*(?:\.\d+)?)`;
+const UNIT = String.raw`(?:\s?(k|m|thousand|million)\b)?`;
+// N is also naira, but only before an amount: N4,500,000 or N4.5m, not N95 or N12.
+const NAIRA = String.raw`(?<![a-z\d])N(?=\s?(?:\d{1,3},\d{3}|\d{4}|\d[\d.]*\s?(?:k|m|thousand|million)\b))`;
+const MONEY = new RegExp(
+  String.raw`(?:[$€£₦]|(?<![a-z])(?:USD|EUR|GBP|NGN)|${NAIRA})\s?${DIGITS}${UNIT}|${DIGITS}${UNIT}\s?(?:dollars|euros|pounds|naira|USD|EUR|GBP|NGN)\b`,
+  'gi',
+);
+const NUMBER = new RegExp(DIGITS + UNIT, 'gi');
 
 const amount = (digits: string, unit?: string) => {
   const scale = !unit ? 1 : /^(k|thousand)$/i.test(unit) ? 1_000 : 1_000_000;

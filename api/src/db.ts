@@ -1,4 +1,4 @@
-import { Injectable, OnModuleDestroy } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import pg from 'pg';
 import { env } from './config.js';
 
@@ -25,6 +25,12 @@ export class PgDb extends Db implements OnModuleDestroy {
     connectionTimeoutMillis: 10_000,
   });
 
+  constructor() {
+    super();
+    // Supabase closes idle connections. The pool replaces them, but an error nobody listens for ends the process.
+    this.pool.on('error', (e) => new Logger('Database').warn(`Lost an idle connection: ${e.message}`));
+  }
+
   async query<T>(sql: string, params: unknown[] = []) {
     return (await this.pool.query(sql, params)) as unknown as { rows: T[] };
   }
@@ -32,6 +38,8 @@ export class PgDb extends Db implements OnModuleDestroy {
   async tx<T>(work: (q: Queryable) => Promise<T>): Promise<T> {
     const client = await this.pool.connect();
     let broken: Error | undefined;
+    const lost = (e: Error) => (broken = e); // the pool does not listen while we hold the connection
+    client.on('error', lost);
     try {
       await client.query('begin');
       const result = await work(client as unknown as Queryable);
@@ -41,6 +49,7 @@ export class PgDb extends Db implements OnModuleDestroy {
       await client.query('rollback').catch((e: Error) => (broken = e));
       throw error;
     } finally {
+      client.off('error', lost);
       client.release(broken);
     }
   }

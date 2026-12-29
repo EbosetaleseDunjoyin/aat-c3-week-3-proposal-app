@@ -1,4 +1,5 @@
 import PDFDocument from 'pdfkit';
+import { extractText, getDocumentProxy } from 'unpdf';
 import { type Harness, INTAKE, start } from './harness.js';
 import { MailError } from '../src/delivery/mailer.js';
 
@@ -39,6 +40,19 @@ describe('nothing is sent before approval (5, 8, 10)', () => {
     const p = await t.proposal(t.sam);
     await expect(t.pg.query("update proposals set status = 'sent' where id = $1", [p.id])).rejects.toThrow(/approved_before_delivery/);
     await expect(t.pg.query('delete from proposal_events where proposal_id = $1', [p.id])).rejects.toThrow(/append-only/);
+  });
+});
+
+describe('the downloaded PDF', () => {
+  it('says it is a draft until it is approved', async () => {
+    const text = async (id: string) => {
+      const { body } = await t.ada.get(`/proposals/${id}/pdf`).responseType('blob').expect(200);
+      return (await extractText(await getDocumentProxy(new Uint8Array(body)), { mergePages: true })).text;
+    };
+    const p = await t.proposal(t.sam, 'pending');
+    expect(await text(p.id)).toContain('Draft, not approved');
+    await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
+    expect(await text(p.id)).not.toContain('Draft');
   });
 });
 

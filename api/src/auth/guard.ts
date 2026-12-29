@@ -37,6 +37,7 @@ export class AuthGuard implements CanActivate {
       'select user_id as id, full_name, email, role from profiles where user_id = $1', [id],
     );
     if (!rows[0]) throw new ForbiddenException('Your account has no role yet. Ask an admin to add you.');
+    if (rows[0].role === 'removed') throw new ForbiddenException('Your access has been removed. Ask an admin if this is a mistake.');
     req.user = rows[0];
 
     const permission = this.reflector.getAllAndOverride<Permission>('permission', targets);

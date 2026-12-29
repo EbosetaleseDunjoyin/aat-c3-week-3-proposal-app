@@ -12,7 +12,7 @@ import { renderPdf } from '../delivery/pdf.js';
 import { messageOf, StepError } from '../errors.js';
 import { type Material, Writer } from '../ai/writer.js';
 import {
-  type Content, enforceGaps, type Gap, hasMarker, INTAKE_FIELDS, type Intake, SECTION_KEYS, type SectionKey, SECTIONS, unmatchedFigures,
+  type Content, enforceGaps, type Gap, hasMarker, INTAKE_FIELDS, type Intake, SECTION_KEYS, type SectionKey, SECTIONS, sourcesOf, unmatchedFigures,
 } from './sections.js';
 
 export type Status = 'draft' | 'pending_approval' | 'changes_requested' | 'approved' | 'sending' | 'sent';
@@ -48,6 +48,7 @@ interface Event {
 }
 
 const EDITABLE: Status[] = ['draft', 'changes_requested'];
+const APPROVED: Status[] = ['approved', 'sending', 'sent'];
 const LABEL: Record<Status, string> = {
   draft: 'a draft',
   pending_approval: 'waiting for approval',
@@ -114,9 +115,8 @@ export class ProposalsService {
         blockers: blockers(p),
         // A question is answered once its marker is gone from the text
         open_gaps: p.gaps.filter((g) => p.content && hasMarker(p.content[g.section])),
-        unmatched_figures: p.content
-          ? unmatchedFigures(p.content, [...INTAKE_FIELDS.map((f) => p[f] ?? ''), ...materials.map((m) => m.text ?? '')])
-          : [],
+        unmatched_figures: p.content ? unmatchedFigures(p.content, sourcesOf(p, materials)) : [],
+        unsourced_timeline: !!p.content && !p.proposed_timeline.trim() && !hasMarker(p.content.timeline),
         unchecked_files: materials.filter((m) => m.kind === 'pdf').map((m) => m.name),
       },
     };
@@ -125,7 +125,7 @@ export class ProposalsService {
   async previewPdf(user: User, id: string) {
     const p = await this.find(this.db, user, id);
     if (!p.content) throw new ConflictException('Generate the proposal first.');
-    return renderPdf({ ...p, content: p.content });
+    return renderPdf({ ...p, content: p.content, draft: !APPROVED.includes(p.status) });
   }
 
   // ---- drafting
@@ -216,7 +216,7 @@ export class ProposalsService {
       throw new UnprocessableEntityException('Add the client’s needs, scope or some supporting material first.');
     }
     const draft = await this.logged(user, id, 'generate', () => this.writer.generate({ intake: intakeOf(p), materials }));
-    const { content, gaps } = enforceGaps(draft.content, draft.gaps, intakeOf(p), materials.length > 0);
+    const { content, gaps } = enforceGaps(draft.content, draft.gaps, intakeOf(p), materials);
     await this.change(user, id, { from: EDITABLE, version, event: { action: 'generate', detail: `Written by ${MODEL}` } }, () => ({
       content, gaps, materials_used: draft.materials_used, ai_model: MODEL,
     }));
@@ -296,7 +296,7 @@ export class ProposalsService {
 
     let step = 'pdf';
     try {
-      const pdf = await renderPdf({ ...p, content: p.content! });
+      const pdf = await renderPdf({ ...p, content: p.content!, draft: false });
       await done('pdf', `${Math.ceil(pdf.length / 1024)} KB`);
       step = 'storage';
       await this.files.put(pdfPath, pdf, 'application/pdf');

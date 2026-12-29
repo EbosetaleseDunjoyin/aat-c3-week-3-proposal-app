@@ -7,7 +7,7 @@ const read = async (pdf: Buffer) => {
   const { text, totalPages } = await extractText(await getDocumentProxy(new Uint8Array(pdf)));
   return { pages: text, all: text.join('\n').replace(/\s+/g, ' '), totalPages };
 };
-const base = { client_name: 'Ọlámídé Adébáyọ̀', company_name: 'Café Ṣọlá', salesperson_name: 'Sam', date_of_call: '2026-12-20', content: CONTENT };
+const base = { client_name: 'Ọlámídé Adébáyọ̀', company_name: 'Café Ṣọlá', salesperson_name: 'Sam', date_of_call: '2026-12-20', content: CONTENT, draft: false };
 
 describe('PDF (25)', () => {
   it('prints ₦ and accented names, with every section', async () => {
@@ -19,6 +19,13 @@ describe('PDF (25)', () => {
     expect(all).toMatch(/Introduction.*Project scope.*Recommended approach.*Deliverables.*Timeline.*Pricing.*Next steps/);
     expect(totalPages).toBeLessThanOrEqual(2);
     if (process.env.PDF_OUT) writeFileSync(process.env.PDF_OUT, pdf);
+  });
+  it('marks every page of a draft, and nothing else', async () => {
+    const long = Array.from({ length: 60 }, () => '- One more item').join('\n');
+    const draft = await read(await renderPdf({ ...base, draft: true, content: { ...CONTENT, deliverables: long } }));
+    expect(draft.totalPages).toBeGreaterThan(1);
+    draft.pages.forEach((page) => expect(page).toContain('Draft, not approved'));
+    expect((await read(await renderPdf(base))).all).not.toContain('Draft');
   });
   it('flows long text over pages without losing any, and numbers them', async () => {
     const long = Array.from({ length: 60 }, (_, i) => `- Item ${i + 1} ${'with plenty of detail '.repeat(8)}`).join('\n');

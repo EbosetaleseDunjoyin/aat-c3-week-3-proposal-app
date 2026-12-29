@@ -10,7 +10,7 @@
 4. An **approver** approves it or sends it back with a comment. The text is locked while they review it.
 5. Approval creates the PDF, stores it, and emails the client a private link. The client can read the proposal there and open it as a PDF.
 
-**When information is missing.** Claude is told to ask and never guess. A gap appears as a highlighted *[To be confirmed]* with a question beside it, and the proposal cannot be submitted until it is filled. If no price or timeline was given and nothing was attached, the app removes any that Claude made up. Money figures that do not appear in the call details are flagged for checking. Figures inside attached PDFs cannot be checked automatically.
+**When information is missing.** Claude is told to ask and never guess. A gap appears as a highlighted *[To be confirmed]* with a question beside it, and the proposal cannot be submitted until it is filled. The app removes a price that is in neither the call details nor the attached text. It removes a timeline when none was entered and nothing was attached. Other money figures it cannot find, and a timeline that may come from an attachment, are flagged for checking. Figures inside attached PDFs cannot be checked automatically.
 
 **Roles**
 
@@ -21,7 +21,9 @@
 | Approve | no | yes, except their own | yes, including their own |
 | Manage the team | no | no | yes |
 
-**Why nothing goes out unapproved.** The API saves the approval before it starts sending. The database also refuses to mark a proposal as sending or sent unless it has an approver.
+**When someone leaves.** An admin sets their role to *removed* on the Team page. They lose access at once, and their proposals and log entries stay. Replies to their proposals still go to their own email address.
+
+**Why nothing goes out unapproved.** The API saves the approval before it starts sending. The database also refuses to mark a proposal as sending or sent unless it has an approver. A PDF downloaded before approval says *Draft, not approved* on every page.
 
 **When something fails.** The proposal page names the step that failed (PDF, storage, email, log or record) and the reason. The approval is kept, and *Send again* repeats only the delivery. If the email may already have gone out, the app does not retry. It asks someone to check the Gmail Sent folder first. Server logs carry the same reference number that the user sees.
 

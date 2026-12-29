@@ -28,7 +28,7 @@ Open http://localhost:3000 and sign in with the password `preview` as `sam@koya.
    insert into profiles (user_id, full_name, email, role)
    select id, 'Your Name', email, 'admin' from auth.users where email = 'you@example.com';
    ```
-   Add everyone else from the Team page.
+   Add everyone else from the Team page. When someone leaves, set their role to removed there.
 3. **Gmail.** Turn on 2-step verification for the sending account and create an [app password](https://myaccount.google.com/apppasswords).
 4. **Settings.** Copy `api/.env.example` to `api/.env` and `web/.env.example` to `web/.env.local`, and fill them in.
 5. **Run.** `npm run dev` in `api/` (port 4000) and in `web/` (port 3000).
@@ -38,6 +38,7 @@ Open http://localhost:3000 and sign in with the password `preview` as `sam@koya.
 | Command | What it checks |
 |---|---|
 | `npm test` in `api/` | The whole API against an in-memory Postgres, with Claude, Gmail and storage made to fail on purpose |
+| The same with `TEST_DATABASE_URL` set | The same tests through the production database code. Point it at a throwaway Postgres server: each test file creates a database and drops it |
 | `npm run test:e2e` in `web/` | The main journeys in a browser, in preview mode. First run `npx playwright install --only-shell chromium` |
 | `npm run test:live` in `api/` | Five real Claude calls. Needs `api/.env` and costs money |
 

@@ -143,6 +143,37 @@ test('an admin approves their own, and a failed email is clear and recoverable',
   await expect(ada.getByText(/Sent to head@brightside.example/)).toBeVisible();
 });
 
+test('text that is not saved is never lost or left out of a submission', async ({ browser }) => {
+  const sam = await as(browser, 'sam');
+  await newProposal(sam, 'Northwind Clinics', { Timeline: '6 weeks', Pricing: '$8,000' });
+  await sam.getByRole('button', { name: 'Write the proposal' }).click();
+  const submit = sam.getByRole('button', { name: 'Submit for approval' });
+  await expect(submit).toBeEnabled();
+
+  // Typed section text survives a look at the call details
+  await sam.getByRole('button', { name: 'Edit Introduction' }).click();
+  await sam.getByLabel('Introduction text').fill('Typed but not saved.');
+  await expect(submit).toBeDisabled();
+  await expect(sam.getByText('Save or close Introduction first')).toBeVisible();
+  await expect(sam.getByRole('button', { name: 'Write it again' })).toBeDisabled();
+  await sam.getByRole('button', { name: 'Call details' }).click();
+  await expect(sam.getByLabel('Introduction text')).toBeHidden();
+  await sam.getByRole('button', { name: 'Back to the proposal' }).click();
+  await expect(sam.getByLabel('Introduction text')).toHaveValue('Typed but not saved.');
+  await shot(sam, '12-unsaved');
+  await sam.getByRole('button', { name: 'Save section' }).click();
+  await expect(submit).toBeEnabled();
+
+  // A corrected address has to be saved before the proposal can go for approval
+  await sam.getByRole('button', { name: 'Call details' }).click();
+  await sam.getByLabel('Client email').fill('new@northwind.example');
+  await expect(submit).toBeDisabled();
+  await expect(sam.getByText('Save or close Call details first')).toBeVisible();
+  await sam.getByRole('button', { name: 'Save details' }).click();
+  await submit.click();
+  await expect(sam.getByText(/It goes to new@northwind.example/)).toBeVisible();
+});
+
 test('roles: only admins see Team, and a wrong password is explained', async ({ browser, page }) => {
   const sue = await as(browser, 'sue');
   await expect(sue.getByRole('link', { name: 'Team' })).toHaveCount(0);
@@ -150,6 +181,14 @@ test('roles: only admins see Team, and a wrong password is explained', async ({ 
   await ada.getByRole('link', { name: 'Team' }).click();
   await expect(ada.getByRole('cell', { name: 'ava@koya.example' })).toBeVisible();
   await shot(ada, '8-team');
+
+  // Someone who leaves loses access at once
+  await ada.getByLabel('Role for Sue').selectOption('removed');
+  await expect(ada.getByText(/is now removed/)).toBeVisible();
+  await sue.reload();
+  await expect(sue.getByRole('alert').filter({ hasText: 'Your access has been removed' })).toBeVisible();
+  await ada.getByLabel('Role for Sue').selectOption('salesperson');
+  await expect(ada.getByText(/is now salesperson/)).toBeVisible();
 
   await page.goto('/');
   await expect(page).toHaveURL(/login/);
