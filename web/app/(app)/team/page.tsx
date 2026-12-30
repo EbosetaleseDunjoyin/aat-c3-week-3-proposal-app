@@ -82,6 +82,14 @@ export default function Team() {
         <p className="muted">Salespeople write and submit their own proposals. Approvers review what is submitted. Admins can do everything, including approving their own.</p>
         <button className="primary" disabled={busy}>Add to team</button>
       </form>
+      <h2>Claude credit</h2>
+      {/* Anthropic has no API for the balance, so this links to the page that shows it */}
+      <p>
+        See what is left, or add more, on the{' '}
+        <a href="https://platform.claude.com/spending/billing" target="_blank" rel="noreferrer">Claude billing page</a>.
+        You need a sign-in for Koya’s Claude Console account.
+      </p>
+      <p className="muted">Turn on auto-reload there, so writing proposals does not stop when the credit runs out.</p>
     </div>
   );
 }

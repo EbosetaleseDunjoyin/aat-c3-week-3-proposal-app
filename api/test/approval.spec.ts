@@ -41,6 +41,16 @@ describe('nothing is sent before approval (5, 8, 10)', () => {
     await expect(t.pg.query("update proposals set status = 'sent' where id = $1", [p.id])).rejects.toThrow(/approved_before_delivery/);
     await expect(t.pg.query('delete from proposal_events where proposal_id = $1', [p.id])).rejects.toThrow(/append-only/);
   });
+  it('and nobody can reach the database with the publishable key', async () => {
+    const { rows } = await t.pg.query<{ name: string }>(
+      `select p.proname as name from pg_proc p, unnest(array['anon', 'authenticated']) who
+       where p.pronamespace = 'public'::regnamespace and p.prorettype <> 'trigger'::regtype and has_function_privilege(who, p.oid, 'execute')
+       union all
+       select c.relname from pg_class c, unnest(array['anon', 'authenticated']) who
+       where c.relnamespace = 'public'::regnamespace and c.relkind = 'r' and has_table_privilege(who, c.oid, 'select, insert, update, delete')`,
+    );
+    expect(rows).toEqual([]);
+  });
 });
 
 describe('the downloaded PDF', () => {
@@ -147,7 +157,7 @@ describe('failures name the step and stay safe (7, 16, 17)', () => {
   });
   it('7b: when the approval cannot be saved, nothing is sent', async () => {
     const p = await t.proposal(t.sam, 'pending');
-    t.db.failOn = /update proposals/;
+    t.db.failOn = /change_proposal/;
     await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(500);
     t.db.failOn = null;
     expect(await status(p.id)).toBe('pending_approval');
@@ -177,11 +187,12 @@ describe('failures name the step and stay safe (7, 16, 17)', () => {
   });
   it('7d: when the log cannot be written, the approval is undone and nothing is sent', async () => {
     const p = await t.proposal(t.sam, 'pending');
-    t.db.failOn = /insert into proposal_events/;
+    // A real failure inside the database, so this also proves that the approval is rolled back
+    await t.pg.exec('create trigger broken_log before insert on proposal_events for each row execute function refuse_event_change()');
     const { body } = await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(500);
     expect(body).toMatchObject({ step: 'log' });
     expect(body.reference).toBeTruthy();
-    t.db.failOn = null;
+    await t.pg.exec('drop trigger broken_log on proposal_events');
     expect(await status(p.id)).toBe('pending_approval');
     expect(t.mailer.sent).toHaveLength(0);
   });

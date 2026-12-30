@@ -180,6 +180,7 @@ test('roles: only admins see Team, and a wrong password is explained', async ({ 
   const ada = await as(browser, 'ada');
   await ada.getByRole('link', { name: 'Team' }).click();
   await expect(ada.getByRole('cell', { name: 'ava@koya.example' })).toBeVisible();
+  await expect(ada.getByRole('link', { name: 'Claude billing page' })).toHaveAttribute('href', 'https://platform.claude.com/spending/billing');
   await shot(ada, '8-team');
 
   // Someone who leaves loses access at once
@@ -196,4 +197,62 @@ test('roles: only admins see Team, and a wrong password is explained', async ({ 
   await page.getByLabel('Password').fill('wrong');
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('alert').filter({ hasText: 'do not match' })).toBeVisible();
+});
+
+test('a session renews itself once, and signing out ends it in every tab', async ({ browser }) => {
+  const sam = await as(browser, 'sam');
+  const other = await sam.context().newPage();
+  await other.goto('/');
+  await expect(other.getByRole('heading', { name: 'Proposals' })).toBeVisible();
+
+  // An access token that has run out is swapped for a new one, by one request only
+  let renewals = 0;
+  sam.context().on('request', (r) => void (r.method() === 'POST' && r.url().endsWith('/auth/refresh') && renewals++));
+  await sam.evaluate(() => {
+    const session = JSON.parse(localStorage.getItem('koya-session')!);
+    localStorage.setItem('koya-session', JSON.stringify({ ...session, access_token: 'expired', expires_at: 0 }));
+  });
+  await Promise.all([sam.reload(), other.reload()]);
+  await expect(sam.getByRole('heading', { name: 'Proposals' })).toBeVisible();
+  await expect(other.getByRole('heading', { name: 'Proposals' })).toBeVisible();
+  expect(renewals).toBe(1);
+
+  await sam.getByRole('button', { name: 'Sign out' }).click();
+  await expect(sam).toHaveURL(/login/);
+  await expect(other).toHaveURL(/login/);
+
+  // A session that cannot be renewed goes back to sign-in
+  await signIn(sam, 'sam');
+  await sam.evaluate(() => localStorage.setItem('koya-session', JSON.stringify({ access_token: 'x', refresh_token: 'x', expires_at: 0 })));
+  await sam.reload();
+  await expect(sam).toHaveURL(/login/);
+});
+
+test('a lost answer does not create a second proposal, and a shared client is pointed out', async ({ browser }) => {
+  const ada = await as(browser, 'ada'); // not Sue, who loses access for a moment in another test
+  await newProposal(ada, 'Harbour Foods', { 'Client email': 'kemi@harbour.example' });
+
+  // The API saves Sam's proposal, but the answer never arrives, so Sam saves again
+  const sam = await as(browser, 'sam');
+  let lost = false;
+  await sam.route('**/proposals', async (route) => {
+    if (lost || route.request().method() !== 'POST') return route.continue();
+    lost = true;
+    await route.fetch();
+    await route.abort();
+  });
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  await sam.getByLabel('Client contact').fill('Kemi Ade');
+  await sam.getByLabel('Company', { exact: true }).fill('Harbour Group');
+  await sam.getByLabel('Client email').fill('Kemi@harbour.example');
+  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await expect(sam.getByText('The server could not be reached')).toBeVisible();
+  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await expect(sam.getByRole('heading', { name: 'Harbour Group', level: 1 })).toBeVisible();
+
+  await expect(sam.getByRole('note')).toContainText('Harbour Foods, by Ada');
+  await expect(sam.getByRole('note').getByRole('link')).toHaveCount(0);
+  await shot(sam, '13-same-client');
+  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await expect(sam.getByRole('link', { name: 'Harbour Group' })).toHaveCount(1);
 });

@@ -1,6 +1,5 @@
 import { Injectable } from '@nestjs/common';
 import nodemailer, { type Transporter } from 'nodemailer';
-import { env } from '../config.js';
 import { messageOf } from '../errors.js';
 
 export interface Email {
@@ -44,17 +43,18 @@ export async function sendVia(transport: Transporter, message: Email & { from: {
 
 @Injectable()
 export class GmailMailer extends Mailer {
-  private readonly transport = nodemailer.createTransport({
-    host: 'smtp.gmail.com',
-    port: 465,
-    secure: true,
-    auth: { user: env('GMAIL_USER'), pass: env('GMAIL_APP_PASSWORD') },
-    connectionTimeout: 15_000,
-    greetingTimeout: 15_000,
-    socketTimeout: 30_000,
-  });
-
-  send(email: Email) {
-    return sendVia(this.transport, { ...email, from: { name: 'Koya Talent', address: env('GMAIL_USER') } });
+  async send(email: Email) {
+    const { GMAIL_USER: user, GMAIL_APP_PASSWORD: pass } = process.env;
+    if (!user || !pass) throw new MailError('Email is not set up yet. Add GMAIL_USER and GMAIL_APP_PASSWORD to the API settings, then send again.', false);
+    const transport = nodemailer.createTransport({
+      host: 'smtp.gmail.com',
+      port: 465,
+      secure: true,
+      auth: { user, pass },
+      connectionTimeout: 15_000,
+      greetingTimeout: 15_000,
+      socketTimeout: 30_000,
+    });
+    await sendVia(transport, { ...email, from: { name: 'Koya Talent', address: user } });
   }
 }

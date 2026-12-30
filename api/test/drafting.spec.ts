@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { CONTENT, type Harness, INTAKE, start } from './harness.js';
 import { StepError } from '../src/errors.js';
 
@@ -108,6 +109,63 @@ describe('supporting material (3, 23)', () => {
     const { body } = await t.sam.delete(`/proposals/${p.id}/materials/${materials[0].id}`).expect(200);
     expect(body.materials).toHaveLength(4);
   });
+  it('keeps to five when several are added at the same moment, and loses none that fit', async () => {
+    const p = await t.proposal(t.sam, 'intake');
+    for (let i = 0; i < 3; i++) await t.sam.post(`/proposals/${p.id}/materials`, { name: `n${i}`, text: 'x' }).expect(201);
+    t.db.raceNext(3);
+    const results = await Promise.all([1, 2, 3].map((i) => t.sam.post(`/proposals/${p.id}/materials`, { name: `r${i}`, text: 'x' })));
+    expect(results.map((r) => r.status).sort()).toEqual([201, 201, 422]);
+    expect((await t.sam.get(`/proposals/${p.id}`)).body.materials).toHaveLength(5);
+  });
+});
+
+describe('the same request sent twice', () => {
+  const twice = async (path: string, body: object, key: string = randomUUID()) => {
+    const once = () => t.http().post(path).set('Authorization', `Bearer good:${t.sam.id}`).set('Idempotency-Key', key).send(body);
+    return [await once(), await once()];
+  };
+  it('creates one proposal, and logs it once', async () => {
+    const [first, second] = await twice('/proposals', INTAKE);
+    expect([first.status, second.status]).toEqual([201, 201]);
+    expect(second.body.id).toBe(first.body.id);
+    expect(await t.events(first.body.id)).toHaveLength(1);
+  });
+  it('adds one attachment, and keeps its file', async () => {
+    const p = await t.proposal(t.sam, 'intake');
+    const [, text] = await twice(`/proposals/${p.id}/materials`, { name: 'notes', text: 'x' });
+    expect(text.body.materials).toHaveLength(1);
+    const key = randomUUID();
+    const pdf = () => upload(p.id, 'deck.pdf', Buffer.from('%PDF-1.7 fake')).set('Idempotency-Key', key);
+    t.db.raceNext(2);
+    expect((await Promise.all([pdf(), pdf()])).map((r) => r.status).sort()).toEqual([201, 409]);
+    expect((await pdf().expect(201)).body.materials).toHaveLength(2);
+    await t.sam.post(`/proposals/${p.id}/generate`, { version: p.version }).expect(201);
+    expect(t.writer.calls[0].materials[1].pdf?.toString()).toBe('%PDF-1.7 fake');
+    expect([...t.files.stored.keys()].filter((path) => path.startsWith(p.id))).toHaveLength(1);
+  });
+  it('never opens someone else’s proposal, and refuses a key that is not a UUID', async () => {
+    const theirs = await t.proposal(t.sue, 'intake');
+    expect((await twice('/proposals', INTAKE, theirs.id)).map((r) => r.status)).toEqual([404, 404]);
+    expect((await twice('/proposals', INTAKE, 'abc'))[0].status).toBe(400);
+  });
+});
+
+describe('two people with the same client', () => {
+  const acme = { ...INTAKE, client_email: 'jo@acme.example', company_name: 'Acme' };
+  it('tells each who else has a proposal, and opens only what they may see', async () => {
+    const sues = await t.proposal(t.sue, 'draft', { ...acme, client_email: 'Jo@Acme.example', company_name: 'Acme Ltd' });
+    const sams = await t.proposal(t.sam, 'pending', acme);
+    expect(sams.same_client).toEqual([{ id: null, owner_name: 'Sue', company_name: 'Acme Ltd', status: 'draft', updated_at: expect.any(String) }]);
+    expect((await t.ava.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: null, owner_name: 'Sue' }]);
+    expect((await t.ada.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: sues.id }]);
+  });
+  it('goes by the company when there is no email yet, and never mixes up clients without one', async () => {
+    await t.proposal(t.sue, 'intake', { client_name: 'A', company_name: 'Zenith' });
+    const same = await t.proposal(t.sam, 'intake', { client_name: 'B', company_name: 'ZENITH' });
+    expect(same.same_client).toHaveLength(1);
+    const other = await t.proposal(t.sam, 'intake', { client_name: 'A', company_name: 'Another' });
+    expect(other.same_client).toEqual([]);
+  });
 });
 
 describe('one section at a time (4)', () => {
@@ -123,6 +181,19 @@ describe('one section at a time (4)', () => {
   it('refuses an unknown section', async () => {
     const p = await t.proposal(t.sam);
     await t.sam.put(`/proposals/${p.id}/sections/hack`, { version: p.version, text: 'x' }).expect(400);
+  });
+});
+
+describe('the bill for Claude', () => {
+  it('stops one person asking without end, and leaves others alone', async () => {
+    const p = await t.proposal(t.sam);
+    await t.pg.query('update rate_limits set used = 60 where key = $1', [`claude:${t.sam.id}`]);
+    t.writer.calls = [];
+    await t.sam.post(`/proposals/${p.id}/generate`, { version: p.version }).expect(429);
+    await t.sam.post(`/proposals/${p.id}/sections/pricing/regenerate`, {}).expect(429);
+    expect(t.writer.calls).toHaveLength(0);
+    await t.ada.post(`/proposals/${p.id}/sections/pricing/regenerate`, {}).expect(201);
+    await t.pg.exec('delete from rate_limits');
   });
 });
 

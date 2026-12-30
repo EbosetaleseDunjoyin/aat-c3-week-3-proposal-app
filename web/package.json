@@ -11,10 +11,9 @@
     "build": "next build",
     "start": "next start",
     "test:e2e": "playwright test",
-    "preview": "export NEXT_PUBLIC_API_URL=http://localhost:4000 NEXT_PUBLIC_SUPABASE_URL=http://localhost:4001 NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=preview; next build && next start"
+    "preview": "export NEXT_PUBLIC_API_URL=http://localhost:4000; next build && next start"
   },
   "dependencies": {
-    "@supabase/supabase-js": "^2.121.0",
     "next": "^16.5.3",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

@@ -115,6 +115,8 @@ function explain(error: unknown): StepError {
   if (error instanceof Anthropic.APIError && error.status) {
     const ref = error.requestID ? ` (request ${error.requestID})` : '';
     if (error.status === 401 || error.status === 403) return failed(`Claude rejected the API key. Check ANTHROPIC_API_KEY${ref}.`, error);
+    // Documented as a 402. A 400 that names the credit balance means the same.
+    if (error.status === 402 || /credit balance/i.test(error.message)) return failed(`The Claude credit has run out. Ask an admin to add more${ref}.`, error);
     if (error.status === 429 || error.status >= 500) return failed(`Claude is busy right now. Try again in a minute${ref}.`, error);
     return failed(`Claude could not use this request: ${error.message}${ref}`, error);
   }

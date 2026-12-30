@@ -1,8 +1,6 @@
 export const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5';
 
-const REQUIRED = [
-  'WEB_URL', 'DATABASE_URL', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'ANTHROPIC_API_KEY', 'GMAIL_USER', 'GMAIL_APP_PASSWORD',
-] as const;
+const REQUIRED = ['WEB_URL', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'ANTHROPIC_API_KEY'] as const;
 
 export function env(name: (typeof REQUIRED)[number]): string {
   const value = process.env[name];

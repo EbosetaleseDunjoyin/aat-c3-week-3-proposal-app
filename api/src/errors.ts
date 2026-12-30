@@ -2,6 +2,7 @@ import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@n
 import { randomUUID } from 'node:crypto';
 import type { Response } from 'express';
 import { ZodError } from 'zod';
+import { TooMany } from './limits.js';
 
 /** A failure in a named step (log, generation, pdf, storage, email, record), so people can see what broke. */
 export class StepError extends Error {
@@ -31,6 +32,7 @@ export class ErrorFilter implements ExceptionFilter {
   catch(error: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
     if (error instanceof HttpException) {
+      if (error instanceof TooMany) res.setHeader('Retry-After', error.retryAfter);
       return res.status(error.getStatus()).json({ message: refusal(error.getStatus(), error.message) });
     }
     if (error instanceof ZodError) {

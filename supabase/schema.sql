@@ -1,5 +1,5 @@
--- Koya proposals: run once in Supabase → SQL Editor. Safe to run again.
--- Only the API server reads these tables. Nothing is readable with the publishable key.
+-- Koya proposals: run in Supabase → SQL Editor, and again whenever this file changes. Safe to run again.
+-- Only the API server uses these tables and functions, with the secret key. The publishable key can reach nothing.
 
 create table if not exists profiles (
   user_id    uuid primary key references auth.users (id),
@@ -49,6 +49,8 @@ create table if not exists proposals (
   )
 );
 create index if not exists proposals_owner on proposals (owner_id, updated_at desc);
+create index if not exists proposals_client on proposals (client_email);
+create index if not exists proposals_company on proposals (lower(company_name));
 
 create table if not exists materials (
   id           uuid primary key default gen_random_uuid(),
@@ -75,6 +77,12 @@ create table if not exists proposal_events (
 );
 create index if not exists proposal_events_proposal on proposal_events (proposal_id, id);
 
+create table if not exists rate_limits (
+  key       text primary key, -- what is limited, and for whom
+  used      integer not null,
+  resets_at timestamptz not null
+);
+
 create or replace function refuse_event_change() returns trigger language plpgsql as
 $$ begin raise exception 'proposal_events is append-only'; end $$;
 drop trigger if exists proposal_events_append_only on proposal_events;
@@ -85,8 +93,137 @@ alter table profiles        enable row level security;
 alter table proposals       enable row level security;
 alter table materials       enable row level security;
 alter table proposal_events enable row level security;
-revoke all on profiles, proposals, materials, proposal_events from anon, authenticated;
+alter table rate_limits     enable row level security;
+revoke all on profiles, proposals, materials, proposal_events, rate_limits from anon, authenticated;
 
 -- Private file storage for attachments and approved PDFs
 insert into storage.buckets (id, name, public) values ('proposals', 'proposals', false)
 on conflict (id) do nothing;
+
+-- What the API calls. Each call is one transaction: all of it is saved, or none of it.
+
+create or replace function get_profile(p_id uuid) returns jsonb language sql stable as $$
+  select jsonb_build_object('id', user_id, 'full_name', full_name, 'email', email, 'role', role) from profiles where user_id = p_id
+$$;
+
+create or replace function list_profiles() returns jsonb language sql stable as $$
+  select coalesce(jsonb_agg(get_profile(user_id) order by full_name), '[]') from profiles
+$$;
+
+create or replace function create_profile(p_id uuid, p_full_name text, p_email text, p_role text) returns jsonb language sql as $$
+  insert into profiles (user_id, full_name, email, role) values (p_id, p_full_name, p_email, p_role);
+  select get_profile(p_id);
+$$;
+
+create or replace function set_role(p_id uuid, p_role text) returns jsonb language sql as $$
+  update profiles set role = p_role where user_id = p_id;
+  select get_profile(p_id);
+$$;
+
+create or replace function can_see(p proposals, p_user uuid, p_role text) returns boolean language sql immutable as $$
+  select p_role = 'admin' or p.owner_id = p_user or (p_role = 'approver' and p.submitted_at is not null)
+$$;
+
+-- shortcut: newest 200 only, add paging when the register outgrows that
+create or replace function list_proposals(p_user uuid, p_role text) returns jsonb language sql stable as $$
+  select coalesce(jsonb_agg(r order by r.updated_at desc), '[]') from (
+    select p.id, p.client_name, p.company_name, p.salesperson_name, p.status, p.updated_at, p.sent_at, p.last_error is not null as has_error
+    from proposals p where can_see(p, p_user, p_role) order by p.updated_at desc limit 200
+  ) r
+$$;
+
+-- same_client: other proposals for this client, so two people do not send competing ones. A client is an email address, or a
+-- company name. Everyone who can open this proposal sees whose the others are, but gets an id only for those they may open.
+create or replace function get_proposal(p_id uuid, p_user uuid, p_role text) returns jsonb language sql stable as $$
+  select to_jsonb(p) || jsonb_build_object(
+    'owner_name', o.full_name, 'owner_email', o.email, 'approved_by_name', a.full_name,
+    'same_client', (
+      select coalesce(jsonb_agg(s order by s.updated_at desc), '[]') from (
+        select case when can_see(x, p_user, p_role) then x.id end as id, xo.full_name as owner_name, x.company_name, x.status, x.updated_at
+        from proposals x join profiles xo on xo.user_id = x.owner_id
+        where x.id <> p.id and ((p.client_email <> '' and x.client_email = p.client_email) or lower(x.company_name) = lower(p.company_name))
+        order by x.updated_at desc limit 5
+      ) s
+    ),
+    'materials', (select coalesce(jsonb_agg(m order by m.created_at, m.id), '[]') from materials m where m.proposal_id = p.id),
+    'events', (
+      select coalesce(jsonb_agg(jsonb_build_object(
+        'id', e.id, 'action', e.action, 'step', e.step, 'outcome', e.outcome, 'detail', e.detail, 'created_at', e.created_at, 'actor_name', u.full_name
+      ) order by e.id desc), '[]')
+      from proposal_events e left join profiles u on u.user_id = e.actor_id where e.proposal_id = p.id
+    )
+  )
+  from proposals p join profiles o on o.user_id = p.owner_id left join profiles a on a.user_id = p.approved_by
+  where p.id = p_id and can_see(p, p_user, p_role)
+$$;
+
+create or replace function proposal_by_token(p_token text) returns jsonb language sql stable as $$
+  select to_jsonb(p) from proposals p where p.share_token = p_token and p.status in ('sending', 'sent')
+$$;
+
+-- KLOG1 tells the API that it was the log that failed
+create or replace function log_events(p_id uuid, p_actor uuid, p_events jsonb) returns void language plpgsql as $$
+begin
+  insert into proposal_events (proposal_id, actor_id, action, step, outcome, detail)
+  select p_id, p_actor, e ->> 'action', e ->> 'step', coalesce(e ->> 'outcome', 'ok'), coalesce(e ->> 'detail', '')
+  from jsonb_array_elements(p_events) with ordinality as list (e, n) order by n;
+exception when others then
+  raise exception using errcode = 'KLOG1', message = 'The activity log could not be written: ' || sqlerrm;
+end $$;
+
+-- p_set is {column: value}, for the columns to save. The API picks the id, so sending the same request twice creates one proposal.
+create or replace function create_proposal(p_actor uuid, p_set jsonb) returns uuid language plpgsql as $$
+declare
+  new_id uuid;
+begin
+  execute (
+    select format('insert into proposals (%1$s) select %1$s from jsonb_populate_record(null::proposals, $1) on conflict (id) do nothing returning id', string_agg(quote_ident(k), ', '))
+    from jsonb_object_keys(p_set) k
+  ) into new_id using p_set;
+  if new_id is not null then perform log_events(new_id, p_actor, '[{"action": "create"}]'); end if;
+  return (p_set ->> 'id')::uuid;
+end $$;
+
+-- Saves nothing and returns null if the proposal has changed since p_seen (its updated_at when the API checked it).
+-- That is what makes a double click send one email.
+create or replace function change_proposal(
+  p_id uuid, p_actor uuid, p_seen timestamptz, p_set jsonb, p_events jsonb,
+  p_keep_version boolean default false, p_attach jsonb default null, p_detach uuid default null
+) returns jsonb language plpgsql as $$
+declare
+  saved proposals;
+begin
+  execute 'update proposals p set updated_at = now(), version = p.version + $4'
+    || coalesce((select string_agg(format(', %1$I = r.%1$I', k), '') from jsonb_object_keys(p_set) k), '')
+    || ' from jsonb_populate_record(null::proposals, $3) r where p.id = $1 and p.updated_at = $2 returning p.*'
+    into saved using p_id, p_seen, p_set, case when p_keep_version then 0 else 1 end;
+  if saved.id is null then return null; end if;
+
+  if p_attach is not null then
+    insert into materials (id, proposal_id, name, kind, text, storage_path, size_bytes)
+    select id, p_id, name, kind, text, storage_path, size_bytes from jsonb_populate_record(null::materials, p_attach);
+  end if;
+  delete from materials where id = p_detach and proposal_id = p_id;
+  perform log_events(p_id, p_actor, p_events);
+  return to_jsonb(saved);
+end $$;
+
+-- Counts one use. Returns 0 while within the limit, and otherwise the seconds to wait.
+create or replace function use_limit(p_key text, p_max integer, p_seconds integer) returns integer language plpgsql as $$
+declare
+  r rate_limits;
+begin
+  delete from rate_limits where resets_at <= now();
+  insert into rate_limits values (p_key, 1, now() + make_interval(secs => p_seconds))
+    on conflict (key) do update set used = rate_limits.used + 1 returning * into r;
+  return case when r.used > p_max then ceil(extract(epoch from r.resets_at - now())) else 0 end;
+end $$;
+
+-- New functions are open to everyone until this runs
+revoke execute on function get_profile, list_profiles, create_profile, set_role, can_see, list_proposals, get_proposal,
+  proposal_by_token, log_events, create_proposal, change_proposal, use_limit from public, anon, authenticated;
+grant execute on function get_profile, list_profiles, create_profile, set_role, can_see, list_proposals, get_proposal,
+  proposal_by_token, log_events, create_proposal, change_proposal, use_limit to service_role;
+grant select, insert, update, delete on profiles, proposals, materials, rate_limits to service_role;
+grant select, insert on proposal_events to service_role;
+notify pgrst, 'reload schema';

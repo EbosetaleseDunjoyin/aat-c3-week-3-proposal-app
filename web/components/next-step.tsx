@@ -1,8 +1,9 @@
 'use client';
+import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { api, errorText } from '@/lib/api';
 import { dateTime } from '@/lib/format';
-import type { Proposal } from '@/lib/types';
+import { type Proposal, STATUS } from '@/lib/types';
 import { useMe } from './me';
 
 const STEP: Record<string, string> = {
@@ -56,6 +57,22 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
   return (
     <section className="next" aria-labelledby="next-title">
       <h2 id="next-title">{p.status === 'sent' ? 'Delivered' : 'Next step'}</h2>
+
+      {p.status !== 'sent' && p.same_client.length > 0 && (
+        <div role="note">
+          <p><strong>This client has other proposals.</strong> Check with their owners before this one goes out.</p>
+          <ul>
+            {p.same_client.map((s) => {
+              const what = `${s.company_name}, by ${s.owner_name}`;
+              return (
+                <li key={s.id ?? s.owner_name + s.updated_at}>
+                  {s.id ? <Link href={`/proposals/${s.id}`}>{what}</Link> : what} ({STATUS[s.status].toLowerCase()}, {dateTime(s.updated_at)})
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      )}
 
       {(p.status === 'draft' || p.status === 'changes_requested') && (
         <>

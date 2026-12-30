@@ -27,7 +27,15 @@
 
 **When something fails.** The proposal page names the step that failed (PDF, storage, email, log or record) and the reason. The approval is kept, and *Send again* repeats only the delivery. If the email may already have gone out, the app does not retry. It asks someone to check the Gmail Sent folder first. Server logs carry the same reference number that the user sees.
 
+**When two people have the same client.** A client is identified by their email address, or by company name while there is no email. If another proposal exists for that client, the salesperson and the approver see whose it is and its status before anything is sent. They can open it only if their role allows. It is a warning, not a block, because a second proposal can be right.
+
+**Limits against misuse.** In 15 minutes: 10 sign-in attempts per account and 30 per internet address. In an hour: 60 requests to Claude per person. After that the app says how long to wait.
+
+**Claude credit.** Admins have a link on the Team page to the Claude billing page, which shows what is left. Anthropic does not let an app read the balance. If the credit runs out, writing stops with a message that says so, and drafts are kept.
+
 **The record.** Every proposal is in the register, with a log of who did what and when. Log entries cannot be edited or deleted through the app. If the log cannot be written, the change it describes is not saved either.
+
+**Email is on hold.** Until Gmail is set up, approving a proposal saves the approval and the PDF, then stops at the email step and says so. *Send again* delivers it later.
 
 **Built with.** Next.js (web), NestJS (API), Supabase (database, sign-in, file storage), the Claude API, and Gmail for email.
 

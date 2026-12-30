@@ -34,7 +34,7 @@ Client  ── /p/<private token> ─────────────>      
                                                   └──> Gmail SMTP
 ```
 
-All data access goes through NestJS. The browser uses Supabase only to sign in. Tables have row-level security on with no public policies, the same convention as your Week 2 schema.
+Everything goes through NestJS, including sign-in (`/auth/login`, `/auth/refresh`, `/auth/logout`) and the signed-in user's profile (`/me`). The web app has no Supabase settings and keeps only the session tokens. Tables have row-level security on with no public policies, the same convention as your Week 2 schema.
 
 ## How it works
 
@@ -95,14 +95,17 @@ api/src/  main.ts  app.module.ts  db.ts
           users/      list, create, change role
 api/test/ integration tests, fixtures, live Claude check
 web/app/  login · register (/) · proposals/new · proposals/[id] · team · p/[token]
-web/lib/  api client, supabase sign-in, types
+web/lib/  api client and session, types
 supabase/schema.sql
 docs/     design.md  testing-evidence.md  documentation.md
 ```
 
 Implementation notes:
 - **Claude:** `@anthropic-ai/sdk` with a zod schema, adaptive thinking and `effort: high`. Any stop reason other than `end_turn` (refusal, cut-off) becomes a clear, retryable error. Set a 130 s timeout with one retry so it stays inside Vercel's 300 s.
-- **Database:** `pg` through Supabase's transaction pooler, because `supabase-js` has no transactions. Edits and approvals check `version`, so nobody overwrites a newer edit or approves text they did not see.
+- **Database:** the API calls functions in `supabase/schema.sql` through `supabase-js`, so it needs no database URL. `supabase-js` has no transactions, but each function is one, so a change and its log lines are saved together. Only the secret key may call them. Edits and approvals check `version`, so nobody overwrites a newer edit or approves text they did not see.
+- **Repeated requests:** approving, sending and editing check the status or `version`, so a repeat is refused and cannot act twice. Creating a proposal or attachment takes an `Idempotency-Key` header, a UUID that becomes its id. The web app sends the same key again when a request got no clear answer.
+- **Rate limits:** counted in Postgres (`use_limit`), because Vercel can run several copies of the API. A refused request gets 429 with `Retry-After`. Supabase's own sign-in limit is per address, and it now sees only the API's address.
+- **Same client:** worked out from the proposals (email, or company name), with no separate client list to keep in step. It shows salespeople the owner and status of a colleague's proposal for the same client, but not its content.
 - **PDF:** `pdfkit` with a bundled font. Built-in PDF fonts cannot print ₦. A headless browser is too heavy for Vercel.
 - **Validation:** zod everywhere, since Claude's schema needs it anyway.
 - **Look:** plain CSS as in Week 2. I'll use the frontend-design skill for the screens.
@@ -164,9 +167,9 @@ I'll commit locally at each step and ask before pushing or deploying.
 
 The automated tests in steps 1–5 need none of these; the live Claude check needs the Anthropic key. Put values in `api/.env` and `web/.env.local` (git-ignored; I'll add `.env.example` files), not in chat.
 
-- **Supabase:** a project, with its URL, publishable key, secret key and transaction pooler connection string.
+- **Supabase:** a project, with its URL and secret key.
 - **Anthropic:** an API key.
-- **Gmail:** 2-step verification on, plus an app password.
+- **Gmail (on hold since 30 December 2026):** 2-step verification on, plus an app password. The API runs without it.
 - **Vercel:** an account to sign in to when we deploy.
 - **Course page:** the testing evidence table and reflection sheet. Neither is in the repo.
 

@@ -1,12 +1,4 @@
-import { createClient } from '@supabase/supabase-js';
-
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
-
-/** Used only to sign in. All data comes from the API. */
-export const supabase = createClient(
-  process.env.NEXT_PUBLIC_SUPABASE_URL || 'http://localhost',
-  process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY || 'missing',
-);
 
 export class ApiError extends Error {
   constructor(message: string, readonly status: number, readonly reference?: string) {
@@ -14,15 +6,23 @@ export class ApiError extends Error {
   }
 }
 
-async function call(method: string, path: string, body?: object) {
-  const { data } = await supabase.auth.getSession();
+/** Keys of requests that got no clear answer. They may have worked, so sending the same one again must not do it twice. */
+const unanswered = new Map<string, string>();
+const fingerprint = (path: string, body?: object) =>
+  path + JSON.stringify(body instanceof FormData ? [...body].map(([k, v]) => (v instanceof File ? [k, v.name, v.size, v.lastModified] : [k, v])) : body);
+
+async function send(method: string, path: string, body?: object, token = '') {
   const isForm = body instanceof FormData;
+  const request = fingerprint(path, body);
+  const key = unanswered.get(request) ?? crypto.randomUUID();
+  if (method === 'POST') unanswered.set(request, key);
   let res: Response;
   try {
     res = await fetch(API_URL + path, {
       method,
       headers: {
-        Authorization: `Bearer ${data.session?.access_token ?? ''}`,
+        Authorization: `Bearer ${token}`,
+        ...(method === 'POST' ? { 'Idempotency-Key': key } : {}),
         ...(body && !isForm ? { 'Content-Type': 'application/json' } : {}),
       },
       body: isForm ? body : body && JSON.stringify(body),
@@ -30,11 +30,73 @@ async function call(method: string, path: string, body?: object) {
   } catch {
     throw new ApiError('The server could not be reached. Check your connection and try again.', 0);
   }
+  if (res.status < 500) unanswered.delete(request);
   if (res.ok) return res;
   const problem = await res.json().catch(() => ({}));
   const fallback = res.status === 413 ? 'That file is too large. Files can be up to 4 MB.' : `The server returned an error (${res.status}). Try again.`;
   throw new ApiError(problem.message ?? fallback, res.status, problem.reference);
 }
+
+// ---- the signed-in session. The API talks to Supabase; the browser only keeps the tokens.
+
+const SESSION = 'koya-session';
+interface Session {
+  access_token: string;
+  refresh_token: string;
+  expires_at: number;
+}
+const saved = (): Session | null => JSON.parse(localStorage.getItem(SESSION) ?? 'null');
+
+async function start(path: string, body: object) {
+  const { access_token, refresh_token, expires_in } = await (await send('POST', path, body)).json();
+  const session: Session = { access_token, refresh_token, expires_at: Date.now() + expires_in * 1000 };
+  localStorage.setItem(SESSION, JSON.stringify(session));
+  return access_token as string;
+}
+
+function forget() {
+  localStorage.removeItem(SESSION);
+  window.dispatchEvent(new Event('storage')); // browsers only tell the other tabs
+}
+
+const current = () => {
+  const session = saved();
+  if (!session) return '';
+  return session.expires_at - Date.now() > 60_000 ? session.access_token : null;
+};
+
+/** The access token, renewed when it is about to run out. Empty when signed out. */
+async function token(): Promise<string> {
+  // A refresh token works once, so one request in one tab renews it and the rest wait for the result.
+  return current() ?? navigator.locks.request(SESSION, async () => {
+    const renewed = current();
+    if (renewed !== null) return renewed;
+    try {
+      return await start('/auth/refresh', { refresh_token: saved()!.refresh_token });
+    } catch (e) {
+      if (!(e instanceof ApiError) || e.status !== 401) throw e;
+      forget();
+      return '';
+    }
+  });
+}
+
+export const signIn = (email: string, password: string) => start('/auth/login', { email, password });
+
+export async function signOut() {
+  const ending = await token().catch(() => '');
+  forget();
+  if (ending) await send('POST', '/auth/logout', undefined, ending).catch(() => {}); // this browser is signed out either way
+}
+
+/** Runs when the session ends, in this tab or another. Returns a function that stops listening. */
+export function onSignedOut(then: () => void) {
+  const check = () => void (saved() || then());
+  window.addEventListener('storage', check);
+  return () => window.removeEventListener('storage', check);
+}
+
+const call = async (method: string, path: string, body?: object) => send(method, path, body, await token());
 
 const json = async <T>(method: string, path: string, body?: object): Promise<T> => (await call(method, path, body)).json();
 

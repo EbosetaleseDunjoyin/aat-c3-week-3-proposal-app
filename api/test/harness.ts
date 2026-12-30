@@ -3,12 +3,11 @@ import { Test } from '@nestjs/testing';
 import { PGlite } from '@electric-sql/pglite';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import pg from 'pg';
 import request from 'supertest';
 import { AppModule, configure } from '../src/app.module.js';
-import { Identity } from '../src/auth/identity.js';
+import { Identity, type Session } from '../src/auth/identity.js';
 import type { Role } from '../src/auth/permissions.js';
-import { Db, PgDb, type Queryable } from '../src/db.js';
+import { Db } from '../src/db.js';
 import { Files } from '../src/delivery/files.js';
 import { type Email, Mailer, MailError } from '../src/delivery/mailer.js';
 import { type Draft, type DraftInput, type SectionInput, Writer } from '../src/ai/writer.js';
@@ -37,82 +36,54 @@ export const INTAKE = {
   estimated_pricing: '$12,000',
 };
 
+/** Calls a function the way Supabase does: JSON in and out, one transaction, with only the API's own rights. */
 class MemoryDb extends Db {
   constructor(private readonly pg: PGlite) {
     super();
   }
-  query<T>(sql: string, params?: unknown[]) {
-    return this.pg.query<T>(sql, params);
-  }
-  tx<T>(work: (q: Queryable) => Promise<T>) {
-    return this.pg.transaction((t) => work(t as unknown as Queryable)) as Promise<T>;
+  call<T>(fn: string, args: object = {}) {
+    const sent = Object.entries(JSON.parse(JSON.stringify(args)));
+    return this.pg.transaction(async (t) => {
+      await t.exec('set local role service_role');
+      const { rows } = await t.query<{ result: T }>(
+        `select ${fn}(${sent.map(([name], i) => `${name} => $${i + 1}`).join(', ')}) as result`, sent.map(([, value]) => value),
+      );
+      return rows[0].result;
+    });
   }
 }
 
-/**
- * An empty database with our schema. In memory by default.
- * Set TEST_DATABASE_URL to a throwaway Postgres server to run the same tests through PgDb, as in production.
- */
-async function openDb(): Promise<{ db: Db; close: () => Promise<unknown> }> {
+/** An empty in-memory database with our schema. */
+async function openDb() {
   const schema = readFileSync(new URL('../../supabase/schema.sql', import.meta.url), 'utf8');
-  const setup = [
-    // The parts of Supabase the schema relies on. Roles are shared by a whole server, so they may already exist.
-    `do $$ begin create role anon; exception when others then null; end $$;
-     do $$ begin create role authenticated; exception when others then null; end $$;
-     create schema auth; create table auth.users (id uuid primary key);
-     create schema storage; create table storage.buckets (id text primary key, name text, public boolean);`,
-    schema,
-    schema, // it says it is safe to run again
-  ];
-
-  const server = process.env.TEST_DATABASE_URL;
-  if (!server) {
-    const pg = await PGlite.create({ parsers: { 1082: (v: string) => v } });
-    for (const sql of setup) await pg.exec(sql);
-    return { db: new MemoryDb(pg), close: () => pg.close() };
-  }
-  const admin = new pg.Client(server);
-  await admin.connect();
-  const name = `koya_test_${randomUUID().replaceAll('-', '')}`;
-  await admin.query(`create database ${name}`);
-  process.env.DATABASE_URL = Object.assign(new URL(server), { pathname: `/${name}` }).href;
-  const db = new PgDb();
-  for (const sql of setup) await db.query(sql);
-  return {
-    db,
-    close: async () => {
-      await db.onModuleDestroy();
-      await admin.query(`drop database ${name}`);
-      await admin.end();
-    },
-  };
+  const pg = await PGlite.create();
+  // The parts of Supabase the schema relies on, including that everyone may use new tables and functions
+  await pg.exec(`
+    create role anon; create role authenticated; create role service_role bypassrls;
+    alter default privileges in schema public grant all on tables to anon, authenticated;
+    alter default privileges in schema public grant all on functions to anon, authenticated;
+    create schema auth; create table auth.users (id uuid primary key);
+    create schema storage; create table storage.buckets (id text primary key, name text, public boolean);`);
+  await pg.exec(schema);
+  await pg.exec(schema); // it says it is safe to run again
+  return pg;
 }
 
-/** Set failOn to make matching SQL fail as if the database had. */
+/** Set failOn to make matching calls fail as if the database had. */
 class TestDb extends Db {
   failOn: RegExp | null = null;
   private gate: { size: number; waiting: (() => void)[] } | null = null;
   constructor(private readonly inner: Db) {
     super();
   }
-  private guard(q: Queryable): Queryable {
-    return {
-      query: async <T>(sql: string, params?: unknown[]) => {
-        if (this.failOn?.test(`${sql} ${JSON.stringify(params)}`)) throw new Error('simulated database failure');
-        return q.query<T>(sql, params);
-      },
-    };
-  }
-  query<T>(sql: string, params?: unknown[]) {
-    return this.guard(this.inner).query<T>(sql, params);
-  }
-  /** Hold the next n transactions until all n are ready, so they truly race. */
+  /** Hold the next n changes until all n are ready, so they truly race. */
   raceNext(n: number) {
     this.gate = { size: n, waiting: [] };
   }
-  async tx<T>(work: (q: Queryable) => Promise<T>): Promise<T> {
+  async call<T>(fn: string, args?: object) {
+    if (this.failOn?.test(`${fn} ${JSON.stringify(args)}`)) throw new Error('simulated database failure');
     const gate = this.gate;
-    if (gate) {
+    if (gate && fn === 'change_proposal') {
       await new Promise<void>((go) => {
         gate.waiting.push(go);
         if (gate.waiting.length < gate.size) return;
@@ -120,15 +91,28 @@ class TestDb extends Db {
         gate.waiting.forEach((release) => release());
       });
     }
-    return this.inner.tx((q) => work(this.guard(q)));
+    return this.inner.call<T>(fn, args);
   }
 }
 
 class FakeIdentity extends Identity {
   removed: string[] = [];
-  constructor(private readonly pg: Db) {
+  signedOut: string[] = [];
+  constructor(private readonly pg: PGlite) {
     super();
   }
+  /** Everyone's password is "preview". */
+  async signIn(email: string, password: string) {
+    const { rows } = await this.pg.query<{ user_id: string }>('select user_id from profiles where email = $1', [email]);
+    return password === 'preview' && rows[0] ? this.session(rows[0].user_id) : null;
+  }
+  async refresh(token: string) {
+    return token.startsWith('refresh:') ? this.session(token.slice(8)) : null;
+  }
+  async signOut(token: string) {
+    this.signedOut.push(token);
+  }
+  private session = (id: string): Session => ({ access_token: `good:${id}`, refresh_token: `refresh:${id}`, expires_in: 3600 });
   async verify(token: string) {
     return token.startsWith('good:') ? token.slice(5) : null;
   }
@@ -188,9 +172,9 @@ class FakeMailer extends Mailer {
 
 export async function start() {
   process.env.WEB_URL ??= 'https://proposals.example';
-  const { db: inner, close } = await openDb();
-  const db = new TestDb(inner);
-  const identity = new FakeIdentity(inner);
+  const pg = await openDb();
+  const db = new TestDb(new MemoryDb(pg));
+  const identity = new FakeIdentity(pg);
   const writer = new FakeWriter();
   const files = new FakeFiles();
   const mailer = new FakeMailer();
@@ -212,7 +196,7 @@ export async function start() {
   };
   const user = async (name: string, role: Role) => {
     const id = await identity.create();
-    await inner.query('insert into profiles (user_id, full_name, email, role) values ($1, $2, $3, $4)', [
+    await pg.query('insert into profiles (user_id, full_name, email, role) values ($1, $2, $3, $4)', [
       id, name, `${name.toLowerCase()}@koya.example`, role,
     ]);
     return as(id);
@@ -232,7 +216,7 @@ export async function start() {
     return (await by.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(201)).body;
   };
   const events = async (id: string) =>
-    (await inner.query<{ action: string; step: string | null; outcome: string; detail: string }>(
+    (await pg.query<{ action: string; step: string | null; outcome: string; detail: string }>(
       'select action, step, outcome, detail from proposal_events where proposal_id = $1 order by id', [id],
     )).rows;
   const reset = () => {
@@ -245,11 +229,11 @@ export async function start() {
     mailer.sent = [];
   };
   return {
-    app, pg: inner, db, identity, writer, files, mailer, as, sam, sue, ava, ada, proposal, events, reset,
+    app, pg, db, identity, writer, files, mailer, as, sam, sue, ava, ada, proposal, events, reset,
     http: () => request(app.getHttpServer()),
     stop: async () => {
       await app.close();
-      await close();
+      await pg.close();
     },
   };
 }

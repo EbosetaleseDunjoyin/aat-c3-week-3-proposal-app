@@ -64,6 +64,8 @@ export interface Proposal extends Intake {
   version: number;
   content: Content | null;
   materials_used: { name: string; how: string }[];
+  /** Other proposals for this client. The id is null when you may not open it. */
+  same_client: { id: string | null; owner_name: string; company_name: string; status: Status; updated_at: string }[];
   materials: { id: string; name: string; kind: 'text' | 'pdf'; size_bytes: number }[];
   review_comment: string | null;
   approved_by_name: string | null;
@@ -72,7 +74,7 @@ export interface Proposal extends Intake {
   share_token: string;
   last_error: { step: string; message: string; maybe_sent: boolean } | null;
   events: {
-    id: string;
+    id: number;
     action: string;
     step: string | null;
     outcome: 'ok' | 'failed' | 'refused';

@@ -68,6 +68,8 @@ it.each<[string, Reply, RegExp]>([
   ['a refusal', { body: message(null, 'refusal') }, /declined/],
   ['a cut-off answer', { body: message('{"content": {"introd', 'max_tokens') }, /cut off|incomplete/],
   ['a bad key', { status: 401, body: { type: 'error', error: { type: 'authentication_error', message: 'invalid x-api-key' } } }, /ANTHROPIC_API_KEY.*req_test/],
+  ['no credit left', { status: 402, body: { type: 'error', error: { type: 'billing_error', message: 'Payment required' } } }, /credit has run out.*admin.*req_test/],
+  ['no credit left, sent as a bad request', { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } } }, /credit has run out/],
   ['an overload', { status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }, /busy.*req_test/],
   ['a bad request', { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'PDF has too many pages' } } }, /too many pages/],
   ['a lost connection', { drop: true }, /Could not reach Claude/],

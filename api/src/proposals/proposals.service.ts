@@ -4,12 +4,13 @@ import {
 import { randomBytes, randomUUID } from 'node:crypto';
 import type { User } from '../auth/permissions.js';
 import { MODEL } from '../config.js';
-import { Db, type Queryable } from '../db.js';
+import { Db } from '../db.js';
 import { clientEmail } from '../delivery/email.js';
 import { Files } from '../delivery/files.js';
 import { MailError, Mailer } from '../delivery/mailer.js';
 import { renderPdf } from '../delivery/pdf.js';
 import { messageOf, StepError } from '../errors.js';
+import { Limits } from '../limits.js';
 import { type Material, Writer } from '../ai/writer.js';
 import {
   type Content, enforceGaps, type Gap, hasMarker, INTAKE_FIELDS, type Intake, SECTION_KEYS, type SectionKey, SECTIONS, sourcesOf, unmatchedFigures,
@@ -20,17 +21,19 @@ export type Status = 'draft' | 'pending_approval' | 'changes_requested' | 'appro
 type Proposal = Record<Exclude<keyof Intake, 'date_of_call'>, string> & {
   id: string;
   owner_id: string;
+  owner_email: string;
   date_of_call: string | null;
   status: Status;
   version: number;
   content: Content | null;
   gaps: Gap[];
   approved_by: string | null;
-  submitted_at: Date | null;
+  submitted_at: string | null;
   share_token: string;
   pdf_path: string | null;
   last_error: { step: string; message: string; maybe_sent: boolean } | null;
-  updated_at: Date;
+  updated_at: string;
+  materials: MaterialRow[];
 };
 interface MaterialRow {
   id: string;
@@ -64,9 +67,6 @@ export const MAX_TEXT = 200_000;
 // Longer than a request can run (300 s), so by then nothing can still be sending.
 const DELIVERY_LIMIT_MS = 5 * 60_000;
 
-// $1 is the user's id and $2 their role
-const VISIBLE = `($2 = 'admin' or p.owner_id = $1 or ($2 = 'approver' and p.submitted_at is not null))`;
-
 @Injectable()
 export class ProposalsService {
   private readonly logger = new Logger('Proposals');
@@ -76,40 +76,20 @@ export class ProposalsService {
     private readonly writer: Writer,
     private readonly files: Files,
     private readonly mailer: Mailer,
+    private readonly limits: Limits,
   ) {}
 
   // ---- reading
 
-  async list(user: User) {
-    // shortcut: newest 200 only, add paging when the register outgrows that
-    const { rows } = await this.db.query(
-      `select p.id, p.client_name, p.company_name, p.salesperson_name, p.status, p.updated_at, p.sent_at,
-              p.last_error is not null as has_error
-       from proposals p where ${VISIBLE} order by p.updated_at desc limit 200`,
-      [user.id, user.role],
-    );
-    return rows;
+  list(user: User) {
+    return this.db.call<object[]>('list_proposals', { p_user: user.id, p_role: user.role });
   }
 
   async detail(user: User, id: string) {
-    const { rows } = await this.db.query<Proposal & { owner_email: string }>(
-      `select p.*, o.full_name as owner_name, o.email as owner_email, a.full_name as approved_by_name
-       from proposals p join profiles o on o.user_id = p.owner_id left join profiles a on a.user_id = p.approved_by
-       where p.id = $3 and ${VISIBLE}`,
-      [user.id, user.role, id],
-    );
-    const p = rows[0];
-    if (!p) throw new NotFoundException('Proposal not found.');
-    const materials = await this.materialRows(this.db, id);
-    const events = await this.db.query(
-      `select e.id, e.action, e.step, e.outcome, e.detail, e.created_at, u.full_name as actor_name
-       from proposal_events e left join profiles u on u.user_id = e.actor_id where e.proposal_id = $1 order by e.id desc`,
-      [id],
-    );
+    const { materials, ...p } = await this.find(user, id);
     return {
       ...p,
       materials: materials.map(({ id, name, kind, size_bytes }) => ({ id, name, kind, size_bytes })),
-      events: events.rows,
       email: clientEmail(p),
       checks: {
         blockers: blockers(p),
@@ -123,28 +103,23 @@ export class ProposalsService {
   }
 
   async previewPdf(user: User, id: string) {
-    const p = await this.find(this.db, user, id);
+    const p = await this.find(user, id);
     if (!p.content) throw new ConflictException('Generate the proposal first.');
     return renderPdf({ ...p, content: p.content, draft: !APPROVED.includes(p.status) });
   }
 
   // ---- drafting
 
-  async create(user: User, input: Partial<Intake>) {
-    const row = {
-      ...input,
-      salesperson_name: input.salesperson_name || user.full_name,
-      owner_id: user.id,
-      share_token: randomBytes(32).toString('base64url'),
-    };
-    const columns = Object.keys(row);
-    const id = await this.db.tx(async (q) => {
-      const { rows } = await q.query<{ id: string }>(
-        `insert into proposals (${columns.join(', ')}) values (${columns.map((_, i) => `$${i + 1}`).join(', ')}) returning id`,
-        Object.values(row),
-      );
-      await this.log(q, user, rows[0].id, { action: 'create' });
-      return rows[0].id;
+  async create(user: User, key: string, input: Partial<Intake>) {
+    const id = await this.write<string>('create_proposal', {
+      p_actor: user.id,
+      p_set: {
+        ...input,
+        id: key,
+        salesperson_name: input.salesperson_name || user.full_name,
+        owner_id: user.id,
+        share_token: randomBytes(32).toString('base64url'),
+      },
     });
     return this.detail(user, id);
   }
@@ -162,7 +137,7 @@ export class ProposalsService {
     return this.detail(user, id);
   }
 
-  async addMaterial(user: User, id: string, input: { name: string; text?: string; file?: Buffer }) {
+  async addMaterial(user: User, id: string, key: string, input: { name: string; text?: string; file?: Buffer }) {
     const isPdf = !!input.file && /\.pdf$/i.test(input.name);
     const text = isPdf ? undefined : (input.text ?? readText(input.name, input.file!));
     if (isPdf && input.file!.subarray(0, 5).toString('latin1') !== '%PDF-') {
@@ -173,19 +148,18 @@ export class ProposalsService {
     const size = input.file?.length ?? Buffer.byteLength(text!);
     const path = isPdf ? `${id}/materials/${randomUUID()}.pdf` : null;
 
-    await this.find(this.db, user, id); // before storing anything
+    const added = (p: Proposal) => p.materials.some((m) => m.id === key);
+    if (added(await this.find(user, id))) return this.detail(user, id); // the same request, sent again
     if (path) await this.store(path, input.file!);
+    const attach: MaterialRow = { id: key, name: input.name, kind: isPdf ? 'pdf' : 'text', text: text ?? null, storage_path: path, size_bytes: size };
     try {
-      await this.change(user, id, { from: EDITABLE, event: { action: 'attach', detail: input.name }, keepVersion: true }, async (_, q) => {
-        const existing = await this.materialRows(q, id);
-        if (existing.length >= MAX_FILES) throw new UnprocessableEntityException(`A proposal can have ${MAX_FILES} attachments.`);
-        if (existing.reduce((sum, m) => sum + m.size_bytes, size) > MAX_TOTAL) {
+      await this.change(user, id, { from: EDITABLE, event: { action: 'attach', detail: input.name }, attach }, (p) => {
+        if (added(p)) throw new ConflictException('This attachment is already being added.');
+        const { materials } = p;
+        if (materials.length >= MAX_FILES) throw new UnprocessableEntityException(`A proposal can have ${MAX_FILES} attachments.`);
+        if (materials.reduce((sum, m) => sum + m.size_bytes, size) > MAX_TOTAL) {
           throw new UnprocessableEntityException('Attachments can total 15 MB.');
         }
-        await q.query(
-          'insert into materials (proposal_id, name, kind, text, storage_path, size_bytes) values ($1, $2, $3, $4, $5, $6)',
-          [id, input.name, isPdf ? 'pdf' : 'text', text ?? null, path, size],
-        );
         return {};
       });
     } catch (error) {
@@ -198,9 +172,8 @@ export class ProposalsService {
   async removeMaterial(user: User, id: string, materialId: string) {
     let removed: MaterialRow | undefined;
     const event: Event = { action: 'detach' };
-    await this.change(user, id, { from: EDITABLE, event, keepVersion: true }, async (_, q) => {
-      const { rows } = await q.query<MaterialRow>('delete from materials where id = $1 and proposal_id = $2 returning *', [materialId, id]);
-      removed = rows[0];
+    await this.change(user, id, { from: EDITABLE, event, detach: materialId }, ({ materials }) => {
+      removed = materials.find((m) => m.id === materialId);
       if (!removed) throw new NotFoundException('Attachment not found.');
       event.detail = removed.name;
       return {};
@@ -230,7 +203,7 @@ export class ProposalsService {
     const text = await this.logged(user, id, 'regenerate', () =>
       this.writer.regenerate({ intake: intakeOf(p), materials, content, section, instruction }),
     );
-    await this.log(this.db, user, id, { action: 'regenerate', detail: `Suggested a new version of ${SECTIONS[section]}` });
+    await this.log(user, id, { action: 'regenerate', detail: `Suggested a new version of ${SECTIONS[section]}` });
     return { text };
   }
 
@@ -274,25 +247,22 @@ export class ProposalsService {
   // ---- delivery
 
   async send(user: User, id: string) {
-    const p = await this.find(this.db, user, id);
+    const p = await this.find(user, id);
     if (p.status !== 'approved') {
       const why = p.status === 'sent' || p.status === 'sending' ? `It is ${LABEL[p.status]}.` : 'It has not been approved.';
-      await this.log(this.db, user, id, { action: 'send', outcome: 'refused', detail: why });
+      await this.log(user, id, { action: 'send', outcome: 'refused', detail: why });
       throw new ConflictException(`This proposal cannot be sent. ${why}`);
     }
     return this.deliver(user, id);
   }
 
   private async deliver(user: User, id: string) {
-    const owner = await this.db.query<{ email: string }>(
-      'select o.email from proposals p join profiles o on o.user_id = p.owner_id where p.id = $1', [id],
-    );
-    // Moving approved → sending under a row lock is what makes a double click send one email.
+    // Only one request can move approved → sending, so a double click sends one email.
     const pdfPath = `${id}/proposal-${randomUUID()}.pdf`;
     const p = await this.change(user, id, { from: ['approved'], event: { action: 'send', step: 'started' } }, () => ({
       status: 'sending', pdf_path: pdfPath, last_error: null,
     }));
-    const done = (step: string, detail = '') => this.log(this.db, user, id, { action: 'send', step, detail });
+    const done = (step: string, detail = '') => this.log(user, id, { action: 'send', step, detail });
 
     let step = 'pdf';
     try {
@@ -302,7 +272,7 @@ export class ProposalsService {
       await this.files.put(pdfPath, pdf, 'application/pdf');
       await done('storage');
       step = 'email';
-      await this.mailer.send({ ...clientEmail(p), replyTo: owner.rows[0].email });
+      await this.mailer.send({ ...clientEmail(p), replyTo: p.owner_email });
     } catch (error) {
       if (error instanceof StepError) step = error.step;
       const maybeSent = error instanceof MailError && error.maybeSent;
@@ -336,7 +306,7 @@ export class ProposalsService {
   async resolveDelivery(user: User, id: string, outcome: 'sent' | 'not_sent') {
     const detail = outcome === 'sent' ? 'Confirmed as sent' : 'Confirmed as not sent';
     await this.change(user, id, { from: ['sending'], event: { action: 'resolve_delivery', detail } }, (p) => {
-      if (!p.last_error && Date.now() - p.updated_at.getTime() < DELIVERY_LIMIT_MS) {
+      if (!p.last_error && Date.now() - Date.parse(p.updated_at) < DELIVERY_LIMIT_MS) {
         throw new ConflictException('This proposal is still being sent. Check again in five minutes.');
       }
       return outcome === 'sent' ? { status: 'sent', sent_at: new Date(), last_error: null } : { status: 'approved', last_error: null };
@@ -347,9 +317,9 @@ export class ProposalsService {
   // ---- the client's private link
 
   private async byToken(token: string) {
-    const { rows } = await this.db.query<Proposal>(`select * from proposals where share_token = $1 and status in ('sending', 'sent')`, [token]);
-    if (!rows[0]?.content) throw new NotFoundException('This proposal link is not available.');
-    return rows[0];
+    const p = await this.db.call<Proposal | null>('proposal_by_token', { p_token: token });
+    if (!p?.content) throw new NotFoundException('This proposal link is not available.');
+    return p;
   }
 
   async publicView(token: string) {
@@ -364,69 +334,64 @@ export class ProposalsService {
 
   // ---- helpers
 
-  private async find(q: Queryable, user: User, id: string, lock = false) {
-    const { rows } = await q.query<Proposal>(
-      `select p.* from proposals p where p.id = $3 and ${VISIBLE}${lock ? ' for update' : ''}`,
-      [user.id, user.role, id],
-    );
-    if (!rows[0]) throw new NotFoundException('Proposal not found.');
-    return rows[0];
+  private async find(user: User, id: string) {
+    const p = await this.db.call<Proposal | null>('get_proposal', { p_id: id, p_user: user.id, p_role: user.role });
+    if (!p) throw new NotFoundException('Proposal not found.');
+    return p;
   }
 
-  /** Every change to a proposal goes through here: lock, check status and version, save, and log, all or nothing. */
-  private change(
+  /** Every change to a proposal goes through here. It is saved together with its log lines, or not at all. */
+  private async change(
     user: User,
     id: string,
-    rule: { from: Status[]; version?: number; event: Event | Event[]; keepVersion?: boolean },
-    update: (p: Proposal, q: Queryable) => object | Promise<object>,
-  ) {
-    return this.db.tx(async (q) => {
-      const p = await this.find(q, user, id, true);
-      if (!rule.from.includes(p.status)) throw new ConflictException(`This proposal is ${LABEL[p.status]}, so that is not possible now.`);
-      if (rule.version !== undefined && rule.version !== p.version) throw stale();
-      const set = Object.entries(await update(p, q)).filter(([, value]) => value !== undefined);
-      const values = set.map(([, v]) => (v && typeof v === 'object' && !(v instanceof Date) ? JSON.stringify(v) : v));
-      const { rows } = await q.query<Proposal>(
-        `update proposals set ${[
-          ...set.map(([column], i) => `${column} = $${i + 2}`),
-          'updated_at = now()',
-          rule.keepVersion ? '' : 'version = version + 1',
-        ].filter(Boolean).join(', ')} where id = $1 returning *`,
-        [id, ...values],
-      );
-      for (const event of [rule.event].flat()) await this.log(q, user, id, event);
-      return rows[0];
+    rule: { from: Status[]; version?: number; event: Event | Event[]; attach?: MaterialRow; detach?: string },
+    update: (p: Proposal) => object,
+  ): Promise<Proposal> {
+    const p = await this.find(user, id);
+    if (!rule.from.includes(p.status)) throw new ConflictException(`This proposal is ${LABEL[p.status]}, so that is not possible now.`);
+    if (rule.version !== undefined && rule.version !== p.version) throw stale();
+    const set = update(p); // may also fill in the event
+    const saved = await this.write<Proposal | null>('change_proposal', {
+      p_id: id,
+      p_actor: user.id,
+      p_seen: p.updated_at,
+      p_set: set,
+      p_events: [rule.event].flat(),
+      p_keep_version: !!(rule.attach || rule.detach), // the text did not change, so an open edit stays valid
+      p_attach: rule.attach,
+      p_detach: rule.detach,
     });
+    // Nothing is saved if someone else got in between. Start again, so the checks above see what they did.
+    return saved ? { ...p, ...saved } : this.change(user, id, rule, update);
   }
 
-  private async log(q: Queryable, user: User, id: string, e: Event) {
-    try {
-      await q.query('insert into proposal_events (proposal_id, actor_id, action, step, outcome, detail) values ($1, $2, $3, $4, $5, $6)', [
-        id, user.id, e.action, e.step ?? null, e.outcome ?? 'ok', e.detail ?? '',
-      ]);
-    } catch (error) {
-      throw new StepError('log', 'The activity log could not be written, so this step was stopped.', 500, { cause: error });
-    }
+  private log(user: User, id: string, event: Event) {
+    return this.write<void>('log_events', { p_id: id, p_actor: user.id, p_events: [event] });
+  }
+
+  private write<T>(fn: string, args: object) {
+    return this.db.call<T>(fn, args).catch((cause) => {
+      if (fn !== 'log_events' && cause.code !== 'KLOG1') throw cause;
+      throw new StepError('log', 'The activity log could not be written, so this step was stopped.', 500, { cause });
+    });
   }
 
   private async logged<T>(user: User, id: string, action: string, work: () => Promise<T>) {
     try {
       return await work();
     } catch (error) {
-      await this.log(this.db, user, id, { action, step: 'generation', outcome: 'failed', detail: messageOf(error) });
+      await this.log(user, id, { action, step: 'generation', outcome: 'failed', detail: messageOf(error) });
       throw error;
     }
   }
 
-  private async materialRows(q: Queryable, id: string) {
-    return (await q.query<MaterialRow>('select * from materials where proposal_id = $1 order by created_at, id', [id])).rows;
-  }
-
+  /** What Claude needs to write, if this person may ask for it now. */
   private async writable(user: User, id: string) {
-    const p = await this.find(this.db, user, id);
+    const p = await this.find(user, id);
     if (!EDITABLE.includes(p.status)) throw new ConflictException(`This proposal is ${LABEL[p.status]}, so it cannot be changed.`);
+    await this.limits.use(`claude:${user.id}`, 60, 60 * 60); // each use costs money
     const materials: Material[] = await Promise.all(
-      (await this.materialRows(this.db, id)).map(async (m) =>
+      p.materials.map(async (m) =>
         m.kind === 'pdf' ? { name: m.name, pdf: await this.fetch(m.storage_path!) } : { name: m.name, text: m.text! },
       ),
     );
@@ -453,7 +418,7 @@ function refuseOwn(user: User, p: Proposal) {
   if (p.owner_id === user.id && user.role !== 'admin') throw new ForbiddenException('You cannot review your own proposal.');
 }
 
-function blockers(p: Proposal) {
+function blockers(p: Pick<Proposal, 'content' | 'client_email'>) {
   if (!p.content) return ['Generate the proposal first.'];
   const found: string[] = [];
   if (!p.client_email) found.push('Add the client email.');

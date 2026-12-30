@@ -1,7 +1,8 @@
 import {
-  BadRequestException, Body, Controller, Delete, Get, Header, Param, ParseUUIDPipe, Patch, Post, Put, StreamableFile, UploadedFile, UseInterceptors,
+  BadRequestException, Body, Controller, Delete, Get, Header, Headers, Param, ParseUUIDPipe, Patch, Post, Put, StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import { CurrentUser, Public, Require } from '../auth/guard.js';
 import type { User } from '../auth/permissions.js';
@@ -33,6 +34,9 @@ const Comment = Version.extend({ comment: z.string().trim().min(1, 'Say what nee
 const Outcome = z.object({ outcome: z.enum(['sent', 'not_sent']) });
 const PastedText = z.object({ name: line.min(1).default('Pasted notes'), text: z.string().trim().min(1, 'is empty').max(MAX_TEXT) });
 
+/** Becomes the id of what is created, so a request that is sent again creates nothing new. */
+const IdempotencyKey = z.uuid('Idempotency-Key must be a UUID').default(() => randomUUID());
+
 const pdfFile = (pdf: Buffer, company: string) =>
   new StreamableFile(pdf, {
     type: 'application/pdf',
@@ -50,8 +54,8 @@ export class ProposalsController {
 
   @Post()
   @Require('proposal.write')
-  create(@CurrentUser() user: User, @Body() body: unknown) {
-    return this.proposals.create(user, NewProposal.parse(body));
+  create(@CurrentUser() user: User, @Headers('idempotency-key') key: string | undefined, @Body() body: unknown) {
+    return this.proposals.create(user, IdempotencyKey.parse(key), NewProposal.parse(body));
   }
 
   @Get(':id')
@@ -77,14 +81,16 @@ export class ProposalsController {
   addMaterial(
     @CurrentUser() user: User,
     @Param('id', ParseUUIDPipe) id: string,
+    @Headers('idempotency-key') idempotencyKey: string | undefined,
     @UploadedFile() file: Express.Multer.File | undefined,
     @Body() body: unknown,
   ) {
-    if (!file) return this.proposals.addMaterial(user, id, PastedText.parse(body));
+    const key = IdempotencyKey.parse(idempotencyKey);
+    if (!file) return this.proposals.addMaterial(user, id, key, PastedText.parse(body));
     // Browsers send UTF-8 file names, which multer reads as latin1
     const name = Buffer.from(file.originalname, 'latin1').toString('utf8').slice(0, 200);
     if (!file.size) throw new BadRequestException(`${name} is empty.`);
-    return this.proposals.addMaterial(user, id, { name, file: file.buffer });
+    return this.proposals.addMaterial(user, id, key, { name, file: file.buffer });
   }
 
   @Delete(':id/materials/:materialId')

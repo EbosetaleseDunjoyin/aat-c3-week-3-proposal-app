@@ -1,6 +1,6 @@
 # Testing evidence
 
-**Status on 29 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail and file storage. They also pass through the production database code on a real Postgres server. Live results with real Claude, Gmail and Supabase are **not done yet** and are marked "Pending".
+**Status on 30 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail, sign-in and file storage, and an in-memory Postgres. What the API sends to Supabase is checked against a small stand-in server. Live results with real Claude, Gmail and Supabase are **not done yet** and are marked "Pending". Gmail is on hold, so live delivery (6 and 7) waits for that.
 
 ## PRD scenarios
 
@@ -36,7 +36,7 @@
 | 23 | Oversized, unsupported or mislabelled files | Pass: refused with a reason |
 | 24 | A guessed private link, or one opened before sending | Pass: not found, no internal data |
 | 25 | ₦, accented names and long text in the PDF | Pass |
-| 26 | The database drops a connection, idle or in the middle of a change | Pass: the API keeps running |
+| 26 | The database cannot be reached | Pass: the request fails with an error and the API keeps running |
 | 27 | Submit with a new client email typed but not saved | Pass: blocked, and says what to save |
 | 28 | Money written as NGN4,500,000, N4.5m or USD500, or matching only the call date | Pass: flagged |
 | 29 | A price given in another box, or missing from the attached text | Pass: kept, or replaced with a question |
@@ -44,6 +44,16 @@
 | 31 | Downloading the PDF before approval | Pass: every page says "Draft, not approved" |
 | 32 | A removed team member uses the app | Pass: refused at once, and can be restored |
 | 33 | The API starts on Vercel with a localhost link address | Pass: refuses to start |
+| 34 | Two people's sessions are renewed at the same moment | Pass: each gets their own |
+| 35 | A session runs out while two tabs are open, then one signs out | Pass: renewed once, and both tabs sign out |
+| 36 | The publishable key is used on the database directly | Pass: no table or function is open to it |
+| 37 | A proposal is approved before Gmail is set up | Pass: approval kept, and it says email is not set up |
+| 38 | Several attachments are added at the same moment | Pass: never more than five |
+| 39 | Someone guesses passwords for one account, or tries many accounts from one address | Pass: stopped after 10 and 30 attempts, with the time to wait |
+| 40 | One person keeps asking Claude for new text | Pass: stopped after 60 in an hour, others unaffected |
+| 41 | The answer to "Save" is lost and the salesperson saves again | Pass: one proposal |
+| 42 | Two salespeople have the same client | Pass: both, and the approver, are told. Neither salesperson can open the other's proposal |
+| 43 | The Claude credit runs out | Pass: says so, and the draft is kept |
 
 ## Problems the tests found
 
