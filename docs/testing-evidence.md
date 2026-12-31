@@ -78,6 +78,7 @@
 | 65 | The three-dot menu on each proposal in the list | Pass: Edit, Review or View, by role and stage, and Download PDF. What happens to the PDF is said on that row |
 | 66 | More than ten proposals | Pass: ten to a page, and a new search or filter starts at the first page |
 | 67 | The list on a phone and a tablet | Pass: each proposal is a card with everything the table shows, one or two to a line |
+| 68 | Vercel’s own build of the API and the web app, run on this computer | First failed on the API with the same two errors as the real deployment; the Claude library is now imported by name. Pass: both builds finish, the built API starts, answers and makes a PDF. A real deployment has not been checked |
 
 ## Live Claude results
 

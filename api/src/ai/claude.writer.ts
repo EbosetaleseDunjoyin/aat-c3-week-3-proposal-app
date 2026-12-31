@@ -1,4 +1,5 @@
-import Anthropic from '@anthropic-ai/sdk';
+// By name, not default: Vercel's own type check reads the default import as the whole package.
+import { Anthropic } from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
