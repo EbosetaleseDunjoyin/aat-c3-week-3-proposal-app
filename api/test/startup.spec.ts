@@ -1,3 +1,4 @@
+import { Server } from 'node:http';
 import { checkEnv } from '../src/config.js';
 import { GmailMailer } from '../src/delivery/mailer.js';
 
@@ -20,6 +21,13 @@ describe('settings', () => {
     expect(checkEnv).not.toThrow();
     vi.stubEnv('VERCEL', '1');
     expect(checkEnv).toThrow(/WEB_URL.*localhost/);
+  });
+  it('finishes starting on Vercel, which takes over listen and never says it is done', async () => {
+    vi.stubEnv('SUPABASE_URL', 'https://db.example');
+    const listen = vi.spyOn(Server.prototype, 'listen').mockReturnThis();
+    await import('../src/main.js');
+    expect(listen).toHaveBeenCalledOnce();
+    listen.mockRestore();
   });
   it('starts without Gmail, and says so when something has to be sent', async () => {
     const mailer = new GmailMailer();

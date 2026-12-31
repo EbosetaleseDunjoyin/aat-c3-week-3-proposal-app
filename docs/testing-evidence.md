@@ -79,6 +79,7 @@
 | 66 | More than ten proposals | Pass: ten to a page, and a new search or filter starts at the first page |
 | 67 | The list on a phone and a tablet | Pass: each proposal is a card with everything the table shows, one or two to a line |
 | 68 | Vercel’s own build of the API and the web app, run on this computer | First failed on the API with the same two errors as the real deployment; the Claude library is now imported by name. Pass: both builds finish, the built API starts, answers and makes a PDF. A real deployment has not been checked |
+| 69 | The API on Vercel answered nothing for 61 seconds, then showed error 500 | Reproduced with Vercel’s own start code: the API waited for a “now listening” signal that Vercel never sends. It no longer waits. Pass: the Vercel build, started the same way, answers in under a second. The live address has not been checked since |
 
 ## Live Claude results
 
