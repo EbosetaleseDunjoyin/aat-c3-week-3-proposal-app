@@ -10,3 +10,6 @@ coverage/
 *.tsbuildinfo
 next-env.d.ts
 test-results/
+
+# PDFs for trying the app by hand
+test-files/
