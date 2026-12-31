@@ -21,9 +21,11 @@ export class AuthController {
   @HttpCode(200)
   async login(@Ip() ip: string, @Body() body: unknown) {
     const { email, password } = Login.parse(body);
-    // By address against trying many accounts, and by account against trying from many addresses
+    // By address against trying many accounts, by both against guessing at one, and by account against guessing from many addresses.
+    // The last is high, so that nobody can lock someone else out with a few wrong passwords.
     await this.limits.use(`login:${ip}`, 30, WINDOW);
-    await this.limits.use(`login:${email}`, 10, WINDOW);
+    await this.limits.use(`login:${email}:${ip}`, 10, WINDOW);
+    await this.limits.use(`login:${email}`, 100, WINDOW);
     const session = await this.identity.signIn(email, password);
     if (!session) throw new UnauthorizedException('That email and password do not match an account.');
     return session;

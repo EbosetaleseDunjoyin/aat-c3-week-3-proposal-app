@@ -1,5 +1,5 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 
 const shot = (page: Page, name: string) =>
   process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }) : undefined;
@@ -18,10 +18,10 @@ async function fits(page: Page) {
 }
 
 /** The API allows 10 sign-ins per account in 15 minutes, so the tests share them out: only use ada where an admin is needed. */
-async function signIn(page: Page, who: string) {
+async function signIn(page: Page, who: string, password = 'preview') {
   await page.goto('/login');
   await page.getByLabel('Email').fill(`${who}@koya.example`);
-  await page.getByLabel('Password', { exact: true }).fill('preview');
+  await page.getByLabel('Password', { exact: true }).fill(password);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
 }
@@ -135,6 +135,7 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   // Both must be on screen together: this is the last check before the email leaves
   await expect(ava.getByRole('dialog').getByText('amara@lumen.example')).toBeInViewport({ ratio: 1 });
   await expect(ava.getByRole('dialog').getByRole('button', { name: 'Approve and send' })).toBeInViewport({ ratio: 1 });
+  await expect(ava.getByRole('dialog').getByText('sam@koya.example')).toBeVisible(); // who gets the client's reply
   await shot(ava, '4-approve');
   await ava.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();
   await expect(ava.getByText(/Sent to amara@lumen.example/)).toBeVisible();
@@ -154,6 +155,19 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   const pdf = await client.request.get((await client.getByRole('link', { name: 'Open as PDF' }).getAttribute('href'))!);
   expect((await pdf.body()).subarray(0, 5).toString()).toBe('%PDF-');
   expect((await client.goto('/p/not-a-real-link'))!.status()).toBe(404);
+
+  // Closed, it opens for nobody, until it is opened again. That is for the owner, not the approver
+  await expect(ava.getByRole('button', { name: 'Close the client’s link' })).toHaveCount(0);
+  await sam.reload();
+  await expect(sam.getByText('Approvers told by email')).toHaveCount(2); // each time it was submitted
+  await sam.getByRole('button', { name: 'Close the client’s link' }).click();
+  await expect(sam.getByText('The client’s link is closed, so nobody can open it.')).toBeVisible();
+  await expect(sam.getByRole('link', { name: 'See what the client sees' })).toHaveCount(0);
+  await shot(sam, '27-link-closed');
+  expect((await client.goto(link!))!.status()).toBe(404);
+  await sam.getByRole('button', { name: 'Open the client’s link again' }).click();
+  await expect(sam.getByRole('link', { name: 'See what the client sees' })).toBeVisible();
+  expect((await client.goto(link!))!.status()).toBe(200);
 });
 
 test('an admin approves their own, and a failed email is clear and recoverable', async ({ browser }) => {
@@ -174,7 +188,7 @@ test('an admin approves their own, and a failed email is clear and recoverable',
   await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
   await expect(ada.getByText('Delivery problem')).toBeVisible();
   await ada.getByRole('button', { name: 'Actions for Brightside Schools' }).click();
-  await expect(ada.getByRole('menuitem')).toHaveText(['View', 'Download PDF']); // approved, so not to be edited
+  await expect(ada.getByRole('menuitem')).toHaveText(['View', 'Download PDF', 'Archive']); // approved, so not to be edited
   await ada.keyboard.press('Escape');
   await shot(ada, '10-phone-register');
   await ada.setViewportSize({ width: 1280, height: 720 });
@@ -414,7 +428,7 @@ test('the same proposal is not added twice, by hand or by a lost answer, and a s
   await expect(sam.getByRole('link', { name: 'Harbour Group' })).toHaveCount(2);
 });
 
-test('the list shows each stage with its count, and searching narrows both', async ({ browser }) => {
+test('the list shows each stage with its count, searching narrows both, and archived ones are kept apart', async ({ browser }) => {
   const ada = await as(browser, 'ada');
   await newProposal(ada, 'Tamarind Logistics');
   await ada.getByRole('link', { name: 'Back to proposals' }).click();
@@ -439,6 +453,32 @@ test('the list shows each stage with its count, and searching narrows both', asy
   await expect(link).toBeVisible();
 
   await shot(ada, '14-stages');
+
+  // Archived: off the list, only under Archived, and locked
+  await expect(stage('Archived')).toHaveText('0Archived');
+  const actions = ada.getByRole('button', { name: 'Actions for Tamarind Logistics' });
+  await actions.click();
+  await ada.getByRole('menuitem', { name: 'Archive' }).click();
+  await expect(ada.getByText('Tamarind Logistics is archived. You can find it under Archived.')).toBeVisible();
+  await expect(link).toHaveCount(0);
+  await expect(stage('All')).toHaveText('0All');
+  await expect(stage('Draft')).toHaveText('0Draft');
+  await stage('Archived').click();
+  await expect(link).toBeVisible();
+  await actions.click();
+  await expect(ada.getByRole('menuitem')).toHaveText(['View', 'Download PDF', 'Restore']);
+  await shot(ada, '25-archived');
+  await ada.getByRole('menuitem', { name: 'View' }).click();
+  await expect(ada.getByRole('heading', { name: 'Archived' })).toBeVisible();
+  await expect(ada.getByRole('button', { name: 'Write the proposal' })).toHaveCount(0);
+  await expect(ada.getByLabel('Project scope')).toBeDisabled();
+  await shot(ada, '25-archived-proposal');
+
+  // Restored: a draft again, back on the list
+  await ada.getByRole('button', { name: 'Restore' }).click();
+  await expect(ada.getByRole('button', { name: 'Write the proposal' })).toBeEnabled();
+  await ada.getByRole('link', { name: 'Back to proposals' }).click();
+  await expect(link).toBeVisible();
 });
 
 test('a PDF fills in the call details, chosen or dropped, without touching what was typed', async ({ browser }, info) => {
@@ -485,17 +525,73 @@ test('a PDF fills in the call details, chosen or dropped, without touching what 
   await expect(sam.getByLabel('Pricing')).toHaveValue('$12,000');
   await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
   await expect(sam.getByText('Kept what you wrote in: Project scope.')).toBeVisible();
-  await expect(sam.getByText('Not in the file: Timeline.')).toBeVisible();
+  await expect(sam.getByText('Not in the file: Client email, Timeline.')).toBeVisible();
+  await expect(sam.getByText('Attached when you save: call.pdf')).toBeVisible(); // and not the ones that were no use
+  for (const [label, value] of [['Client name', 'Amara Obi'], ['Company', 'Lumen Health'], ['Client email', ''], ['Date of call', '2026-12-18'], ['Salesperson', 'Sam']]) {
+    await expect(sam.getByLabel(label, { exact: true })).toHaveValue(value);
+  }
   await shot(sam, '16-from-pdf');
 
+  // A file about another client is not mixed in
+  const answer = (ok: boolean) => sam.waitForEvent('dialog').then(async (d) => { const said = d.message(); await (ok ? d.accept() : d.dismiss()); return said; });
+  let asked = answer(false);
+  await choosePdf('freight.pdf');
+  expect(await asked).toContain('freight.pdf is about Harbour Freight Ltd, but this form is for Lumen Health.');
+  await expect(sam.getByText('freight.pdf was not used, because it is about Harbour Freight Ltd.')).toBeVisible();
+  await expect(sam.getByText('Attached when you save: call.pdf', { exact: true })).toBeVisible();
+  await expect(sam.getByLabel('Client email')).toHaveValue('');
+  await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
+
   await sam.getByLabel('Client name').fill('Bola Ade');
-  await sam.getByLabel('Company', { exact: true }).fill('Swift Couriers');
+  await sam.getByLabel('Company', { exact: true }).fill('LUMEN'); // a shorter name for the same company, so files about it still fit
   await sam.getByLabel('Client email').fill('bola@swift.example');
   await sam.getByLabel('Date of call').fill('2026-12-20');
   await sam.getByRole('button', { name: 'Save and continue' }).click();
-  await expect(sam.getByRole('heading', { name: 'Swift Couriers', level: 1 })).toBeVisible();
+  await expect(sam.getByRole('heading', { name: 'LUMEN', level: 1 })).toBeVisible();
+  const attached = sam.getByRole('button', { name: /^Download .*\.pdf$/ });
+  await expect(attached).toHaveText(['call.pdf']);
+  const [saved] = await Promise.all([sam.waitForEvent('download'), attached.click()]);
+  expect(saved.suggestedFilename()).toBe('call.pdf');
+  expect(readFileSync(await saved.path(), 'utf8')).toBe('%PDF-1.7 fake');
   await drag(file('brief.pdf'), sam.locator('label', { hasText: 'Attach a file' }));
   await expect(sam.getByRole('button', { name: 'Remove brief.pdf' })).toBeVisible();
+
+  // Filled in from here as well. One that is attached already is not attached twice
+  for (const name of ['call.pdf', 'later.pdf']) {
+    await choosePdf(name);
+    await expect(sam.getByText(new RegExp(`Attached when you save: .*${name}`))).toBeVisible();
+  }
+  await shot(sam, '26-attached');
+  await sam.getByRole('button', { name: 'Save details' }).click();
+  await expect(attached).toHaveText(['call.pdf', 'brief.pdf', 'later.pdf']);
+
+  // The proposal is saved even when its file is not, and says so
+  await sam.route('**/materials', (route) => route.abort());
+  await choosePdf('lost.pdf');
+  await expect(sam.getByText('Attached when you save: lost.pdf')).toBeVisible();
+  await sam.getByRole('button', { name: 'Save details' }).click();
+  await expect(sam.getByText('The details are saved, but lost.pdf is not attached.')).toBeVisible();
+  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  await sam.getByLabel('Timeline').fill('Not theirs.');
+  await choosePdf('call.pdf');
+  await expect(sam.getByText('Attached when you save: call.pdf')).toBeVisible();
+  // The wrong file came first. Starting again leaves nothing of that client behind, not even the file
+  asked = answer(true);
+  await choosePdf('freight.pdf');
+  expect(await asked).toContain('Everything in the form is replaced.');
+  await expect(sam.getByText('Attached when you save: freight.pdf', { exact: true })).toBeVisible();
+  for (const [label, value] of [['Client name', 'Chidi Eze'], ['Company', 'Harbour Freight Ltd'], ['Client email', 'chidi@freight.example'], ['Salesperson', 'Sam']]) {
+    await expect(sam.getByLabel(label, { exact: true })).toHaveValue(value);
+  }
+  await expect(sam.getByLabel('Timeline')).toHaveValue('');
+  asked = answer(true);
+  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  expect(await asked).toContain('The proposal is saved, but freight.pdf is not attached.');
+  await expect(sam.getByRole('heading', { name: 'Harbour Freight Ltd', level: 1 })).toBeVisible();
+  await sam.unroute('**/materials');
+  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await sam.getByRole('link', { name: 'LUMEN', exact: true }).click();
   await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
   await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
 });
@@ -529,6 +625,35 @@ test('an admin adds someone with the role they picked', async ({ browser }) => {
   // Empty again, role included, so the next person does not become an approver by accident
   await expect(ada.getByLabel('Name', { exact: true })).toHaveValue('');
   await expect(ada.getByLabel('Role', { exact: true })).toHaveText('Salesperson');
+
+  // The new person picks a password that Ada does not know, and stays signed in
+  const tola = await (await browser.newContext()).newPage();
+  await signIn(tola, 'tola', 'a long password');
+  await tola.getByRole('link', { name: 'Your account' }).click();
+  const change = async (current: string, next: string, again = next) => {
+    for (const [label, value] of [['Current password', current], ['New password', next], ['New password again', again]]) await tola.getByLabel(label, { exact: true }).fill(value);
+    await tola.getByRole('button', { name: 'Change password' }).click();
+  };
+  await change('a long password', 'only tola knows', 'only tola knwos');
+  await expect(tola.getByText('The two new passwords are not the same.')).toBeVisible();
+  await change('a wrong password', 'only tola knows');
+  await expect(tola.getByText('Your current password is not right.')).toBeVisible();
+  await change('a long password', 'only tola knows');
+  await expect(tola.getByText('Your password is changed.')).toBeVisible();
+  await expect(tola.getByLabel('Current password')).toHaveValue('');
+  await shot(tola, '28-account');
+  await tola.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await expect(tola.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
+
+  // Forgotten, so Ada sets a new one
+  await ada.getByRole('button', { name: 'Reset password for Tola Ade' }).click();
+  await ada.getByRole('dialog').getByLabel('New password').fill('another password');
+  await shot(ada, '29-reset');
+  await ada.getByRole('dialog').getByRole('button', { name: 'Set password' }).click();
+  await expect(ada.getByText(/Tola Ade has a new password/)).toBeVisible();
+  await expect(ada.getByRole('button', { name: 'Reset password for Ada' })).toHaveCount(0);
+  await tola.getByRole('button', { name: 'Sign out' }).click();
+  await signIn(tola, 'tola', 'another password');
 });
 
 test('light, dark or the same as the computer, and the client always sees white paper', async ({ page }) => {
@@ -645,9 +770,13 @@ test('every screen fits a small phone', async ({ browser }) => {
   await shot(ada, 'phone-1-login');
   await signIn(ada, 'ada');
   await ada.getByRole('link', { name: 'Team' }).click();
-  await expect(ada.getByLabel('Role for Ava')).toBeVisible();
+  await expect(ada.getByLabel('Role for Ava')).toBeInViewport({ ratio: 1 }); // the table would scroll sideways and cut it off
   await fits(ada);
   await shot(ada, 'phone-2-team');
+  await ada.getByRole('link', { name: 'Your account' }).click();
+  await expect(ada.getByLabel('Current password')).toBeVisible();
+  await fits(ada);
+  await shot(ada, 'phone-7-account');
   await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
   await ada.getByRole('link', { name: 'New proposal' }).click();
   await expect(ada.getByRole('heading', { name: 'New proposal' })).toBeVisible();
@@ -695,8 +824,8 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   }));
   // The page's data is asked for while the app finds out who this is. If it waited for that, this would never answer
   let asked = 0;
-  page.on('request', (r) => r.method() === 'GET' && r.url().endsWith(':4100/proposals') && asked++);
-  const first = page.waitForRequest('http://localhost:4100/proposals');
+  page.on('request', (r) => r.method() === 'GET' && r.url().endsWith(':4000/proposals') && asked++);
+  const first = page.waitForRequest('http://localhost:4000/proposals');
   await page.route('**/me', async (route) => {
     await first;
     await route.continue();
@@ -715,7 +844,7 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   // What can be done with each depends on its stage and on who is looking
   const actions = (n: number) => rows.nth(n).getByRole('button', { name: /^Actions for/ });
   await actions(0).click();
-  await expect(page.getByRole('menuitem')).toHaveText(['Edit', 'Download PDF']);
+  await expect(page.getByRole('menuitem')).toHaveText(['Edit', 'Download PDF', 'Archive']);
   await expect(page.getByRole('menuitem', { name: 'Edit' })).toHaveAttribute('href', '/proposals/00000000-0000-4000-8000-000000000001');
   await shot(page, '23-actions');
   await page.keyboard.press('Escape');
@@ -847,4 +976,14 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await expect(rows).toHaveCount(10);
   await expect(pages).toContainText('1–10 of 11');
   await shot(page, '24-pages');
+
+  // Archiving the only one on the last page goes back to a page that has some
+  await page.route('**/proposals/*/archive', (route) => route.fulfill({
+    headers: { 'Access-Control-Allow-Origin': '*' }, json: { archived_at: '2026-12-29T09:00:00Z', updated_at: '2026-12-29T09:00:00Z' },
+  }));
+  await pages.getByRole('button', { name: 'Next' }).click();
+  await expect(rows).toHaveCount(1);
+  await actions(0).click();
+  await page.getByRole('menuitem', { name: 'Archive' }).click();
+  await expect(rows).toHaveCount(10);
 });

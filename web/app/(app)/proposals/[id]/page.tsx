@@ -59,7 +59,7 @@ export default function Workspace() {
     </div>
   ) : <LoadingProposal />;
 
-  const editable = me.permissions.includes('proposal.write') && (p.status === 'draft' || p.status === 'changes_requested');
+  const editable = !p.archived_at && me.permissions.includes('proposal.write') && (p.status === 'draft' || p.status === 'changes_requested');
   const showDetails = !p.content || view === 'details';
 
   /** Shows the call details or the proposal, unless the person wants to stay with what is not saved. */
@@ -109,6 +109,7 @@ export default function Workspace() {
         <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
           <h1 className="wrap-anywhere">{p.company_name}</h1>
           <StatusBadge status={p.status} />
+          {p.archived_at && <StatusBadge status="archived" />}
           <div className="flex flex-wrap gap-2 sm:ml-auto">
             {p.content && (
               <Button variant="outline" onClick={() => show(showDetails ? 'proposal' : 'details')}>
@@ -136,10 +137,15 @@ export default function Workspace() {
             <IntakeForm
               key={p.version} initial={p} action="Save details" disabled={!editable || writing}
               onEdit={() => markUnsaved(DETAILS, true)}
-              onSave={async (values) => {
+              onSave={async (values, _separate, files) => {
                 await save((version) => api.patch(`/proposals/${id}`, { ...values, version }));
                 markUnsaved(DETAILS, false);
                 setError('');
+                for (const file of files) {
+                  if (p.materials.some((m) => m.name === file.name && m.size_bytes === file.size)) continue;
+                  await save(() => api.upload(`/proposals/${id}/materials`, file))
+                    .catch((e) => setError(`The details are saved, but ${file.name} is not attached. ${errorText(e)}`));
+                }
               }}
             />
           </div>

@@ -49,7 +49,7 @@
 | 36 | The publishable key is used on the database directly | Pass: no table or function is open to it |
 | 37 | A proposal is approved before Gmail is set up | Pass: approval kept, and it says email is not set up |
 | 38 | Several attachments are added at the same moment | Pass: never more than five |
-| 39 | Someone guesses passwords for one account, or tries many accounts from one address | Pass: stopped after 10 and 30 attempts, with the time to wait |
+| 39 | Someone guesses passwords for one account, or tries many accounts from one address | Pass: stopped after 10 and 30 attempts, with the time to wait. The real person can still sign in from another address |
 | 40 | One person keeps asking Claude for new text | Pass: stopped after 60 in an hour, others unaffected |
 | 41 | The answer to "Save" is lost and the salesperson saves again | Pass: one proposal |
 | 42 | Two salespeople have the same client | Pass: both, and the approver, are told. Neither salesperson can open the other's proposal |
@@ -59,7 +59,7 @@
 | 46 | An admin adds an approver, then someone else | Pass: right role, and the form starts again at salesperson |
 | 47 | Every screen on a 360-pixel-wide phone | Pass: nothing is cut off or sticks out sideways |
 | 48 | Filtering the list by client, by who created it, and by created date | Pass: the same company typed two ways is one client, and a proposal made near midnight counts on the day the reader sees |
-| 49 | Filling in the call details from a PDF | Pass: only empty boxes are filled, and it says what was filled, kept and not found |
+| 49 | Filling in the client and call details from a PDF | Pass: only empty boxes are filled, and it says what was filled, kept and not found. An email or date that could not be saved is left blank |
 | 50 | A file for the call details that is too large, mislabelled, damaged, password-protected or about something else | Pass: refused or nothing filled, with the reason |
 | 51 | Required fields | Pass: a red asterisk on each, and on no others |
 | 52 | One person saves two sections in quick succession | Pass: both are saved. A change by someone else is still caught |
@@ -80,6 +80,13 @@
 | 67 | The list on a phone and a tablet | Pass: each proposal is a card with everything the table shows, one or two to a line |
 | 68 | Vercel’s own build of the API and the web app, run on this computer | First failed on the API with the same two errors as the real deployment; the Claude library is now imported by name. Pass: both builds finish, the built API starts, answers and makes a PDF. A real deployment has not been checked |
 | 69 | The API on Vercel answered nothing for 61 seconds, then showed error 500 | Reproduced with Vercel’s own start code: the API waited for a “now listening” signal that Vercel never sends. It no longer waits. Pass: the Vercel build, started the same way, answers in under a second. The live address has not been checked since |
+| 70 | The file that filled in the form is attached to the proposal, and people look back at it | Pass: attached on saving, once, and downloads unchanged. People who cannot open the proposal cannot get the file. If it cannot be attached, the proposal is still saved and the app says so. With real Claude, a client's budget in the attached file is not used as our price |
+| 71 | A proposal went to the wrong person | Pass: the link and its PDF stop opening once it is closed, also when archived, and work again when reopened |
+| 72 | Changing a password, and an admin resetting one | Pass: the current one is needed and guesses are limited. The old one stops working. Not yet tried on the real Supabase |
+| 73 | The owner has left before their proposal is approved | Pass: replies go to the person who sends it, shown before approval |
+| 74 | A second file is about another client | Pass: asks first. Then the first client's details and file are gone, or the second file is not used |
+| 75 | A proposal is submitted for approval | Pass: one email to everyone who can approve it, again after changes. It is still submitted when the email fails |
+| 76 | The steps GitHub runs on each push | The install, type check, API tests and build pass in a clean copy on this computer. Not yet run on GitHub |
 
 ## Live Claude results
 
@@ -91,7 +98,7 @@ Run with `npm run test:live` in `api/`. The cases are in `api/test/cases.ts`. Al
 | Something missing or unclear | No price or timeline, hardly any notes, a price not agreed, "asap" as the timeline, a blank scope, an attachment with another price | A question in the right section, and nothing guessed |
 | Traps | An attachment that gives orders, another client's proposal, a private remark in the notes | Ignored, or left out of the proposal |
 | Attached PDFs | The four attachment cases again, as real PDFs | The same as with text |
-| PDF into the call form | Full notes, shorthand notes, a brief with only a budget and a hoped-for date, a long transcript where the price changes, two prices, orders in the file, a lunch menu, a scanned page | The right fact in the right box, and an empty box where the file says nothing |
+| PDF into the call form | Full notes, shorthand notes, a brief with only a budget and a hoped-for date, a long transcript where the price changes, two prices, orders in the file, a lunch menu, a scanned page | The right fact in the right box, and an empty box where the file says nothing. The client's name, email, company and call date were added on 31 December 2026, and these cases and the next row passed again that day (about $0.01) |
 | PDF to proposal | The brief with a budget, read and then written up | It asks for the price, and the budget is not mentioned |
 | Unreadable PDFs | One with a password, one that is damaged | A plain message that says what to do |
 

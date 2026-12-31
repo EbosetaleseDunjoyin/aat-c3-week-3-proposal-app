@@ -47,6 +47,8 @@ draft ──submit──> pending_approval ──approve──> approved ──>
 ```
 One click on Approve runs approve, then send. The approval is saved before delivery begins, so nothing can be emailed without it. If delivery fails, the approval stands and only delivery is retried. Content is editable only in `draft` and `changes_requested`.
 
+Archiving is not a status. It sets `archived_at`, which takes the proposal off the list and refuses every change except restoring, so a restored proposal still has its status and approval. It is refused while `sending`. The client's link does not depend on it. Koya decided on 31 December 2026 that client information is never deleted for good, so there is no permanent delete. Archived proposals still count as the same client or the same call, and are named as archived.
+
 **Permissions** (one map in code, enforced by a NestJS guard; the UI only hides buttons)
 
 | | Salesperson | Approver | Admin |
@@ -54,7 +56,7 @@ One click on Approve runs approve, then send. The approval is saved before deliv
 | Create, edit, submit | own | – | all |
 | View | own | all submitted | all |
 | Approve or request changes | – | yes, except their own | yes, everything |
-| Retry a failed delivery, reopen | own | – | all |
+| Retry a failed delivery, reopen, archive, restore | own | – | all |
 | Manage users and roles | – | – | yes |
 
 Roles live in a `profiles` table, never in Supabase user metadata, which users can edit themselves. There is no public sign-up.
@@ -67,20 +69,24 @@ Roles live in a `profiles` table, never in Supabase user metadata, which users c
 - Submit is blocked while a marker remains, because approval now sends immediately. An older draft without a client email or call date is blocked too.
 - A code check also warns about any money figure in the draft that is not in the typed inputs, so an invented price is visible to both salesperson and approver.
 
-**Supporting material.** Pasted text, or PDF/TXT/MD files up to 4 MB each (5 files, 15 MB total). Claude reads PDFs directly. The prompt treats attachments as reference data, not instructions, and tells Claude not to carry over other clients' names or prices.
+**Supporting material.** Pasted text, or PDF/TXT/MD files up to 4 MB each (5 files, 15 MB total). Claude reads PDFs directly. The prompt treats attachments as reference data, not instructions, and tells Claude not to carry over other clients' names or prices. Everyone who can open the proposal can download its attachments (`GET /proposals/:id/materials/:materialId`). The client cannot.
 
-**Filling in the call details from a file.** `POST /proposals/read-file` takes one PDF, TXT or MD file and returns text for the six boxes under "What they told you" and "What you will offer". It saves nothing. The form fills only empty boxes, and the salesperson checks them before saving. The file is not attached as well, because a price the salesperson corrects would then disagree with it. A client's budget or hoped-for date is never taken as our price or timeline.
+**Filling in the call details from a file.** `POST /proposals/read-file` takes one PDF, TXT or MD file and returns the client's name, email and company, the call date, and text for the six boxes under "What they told you" and "What you will offer". The salesperson is not read from the file, because the form already has the person filling it in. An email or date that could not be saved comes back blank. The request itself saves nothing. If the file names another company than the form (or another person, when there is no company), the form asks, and then either replaces everything or leaves the file out. Otherwise the form fills only empty boxes, and the salesperson checks them before saving. On saving, the web app attaches the file to the proposal as supporting material, so people can look back at it. If the salesperson corrected a price that the file gives, Claude uses theirs and asks which is right. If the file cannot be attached, the proposal is still saved and the app says so. A client's budget or hoped-for date is never taken as our price or timeline.
 
 **Regenerating a section.** The salesperson adds an optional instruction. The new version appears beside the current one and nothing is saved until they accept it, so neither the section nor the rest can be lost.
 
-**Approve and send.** The button opens a confirmation showing the recipient address and the email text. Then: save approval → claim for sending (blocks double sends) → create PDF → store it → email the link → mark sent. Each step's result is logged by name. If the email went out but the final save failed, or the server died mid-send, the proposal stays in `sending` and asks the owner or an admin to check Gmail Sent, then mark it sent or retry. It never resends by itself. The client's link opens once the proposal is approved, so it can also be sent by hand if the email cannot go out. Reopening closes it.
+**Approve and send.** The button opens a confirmation showing the recipient address and the email text. Then: save approval → claim for sending (blocks double sends) → create PDF → store it → email the link → mark sent. Each step's result is logged by name. If the email went out but the final save failed, or the server died mid-send, the proposal stays in `sending` and asks the owner or an admin to check Gmail Sent, then mark it sent or retry. It never resends by itself. The client's link opens once the proposal is approved, so it can also be sent by hand if the email cannot go out. Reopening closes it. After sending, `close-link` and `open-link` set and clear `link_closed_at`, which `proposal_by_token` checks. This also works on an archived proposal.
+
+Replies go to the owner, or to the person sending when the owner has been removed.
+
+**Telling approvers.** Submitting emails everyone who can approve the proposal, except its owner and whoever submitted it. The proposal is already waiting by then, so a failed email is only logged.
 
 **Logging.** Each status change and its log entry are saved in one database transaction, so an approval or send cannot be recorded without its log line. Failures store the step, a readable message and any provider request ID.
 
 ## Data (`supabase/schema.sql`)
 
 - `profiles`: user id, name, email, role.
-- `proposals`: owner, the 11 fields from `assets/intake-form-fields.md`, `status`, `version`, `content` and `gaps` (jsonb), submission, approval and delivery fields, `share_token`, `pdf_path`, `last_error`.
+- `proposals`: owner, the 11 fields from `assets/intake-form-fields.md`, `status`, `version`, `content` and `gaps` (jsonb), submission, approval and delivery fields, `share_token`, `pdf_path`, `last_error`, `archived_at`.
 - `materials`: proposal, name, type, pasted text or storage path.
 - `proposal_events`: append-only log with actor, action, step, outcome, detail, time.
 
@@ -106,7 +112,8 @@ Implementation notes:
 - **Claude:** `@anthropic-ai/sdk` with a zod schema, adaptive thinking and `effort: high`. Any stop reason other than `end_turn` (refusal, cut-off) becomes a clear, retryable error. Set a 130 s timeout with one retry so it stays inside Vercel's 300 s.
 - **Database:** the API calls functions in `supabase/schema.sql` through `supabase-js`, so it needs no database URL. `supabase-js` has no transactions, but each function is one, so a change and its log lines are saved together. Only the secret key may call them. Edits and approvals check `version`, so nobody overwrites a newer edit or approves text they did not see.
 - **Repeated requests:** approving, sending and editing check the status or `version`, so a repeat is refused and cannot act twice. Creating a proposal or attachment takes an `Idempotency-Key` header, a UUID that becomes its id. The web app sends the same key again when a request got no clear answer.
-- **Rate limits:** counted in Postgres (`use_limit`), because Vercel can run several copies of the API. A refused request gets 429 with `Retry-After`. Supabase's own sign-in limit is per address, and it now sees only the API's address.
+- **Passwords:** `POST /me/password` checks the current one and answers with a new session, because Supabase ends every session when a password changes. `POST /users/:id/password` is for admins, and not for their own.
+- **Rate limits:** counted in Postgres (`use_limit`), because Vercel can run several copies of the API. A refused request gets 429 with `Retry-After`. Wrong passwords count per account and address together. The limit per account alone is high (100 in 15 minutes), because it can be used to lock someone out. Supabase's own sign-in limit is per address, and it now sees only the API's address.
 - **The same proposal twice:** a new proposal for the same client (email or company name) and call date is refused with a 409 that names the first one. The salesperson can open it if they may see it, or save a separate one on purpose. The check is in `create_proposal`, so it covers proposals the salesperson cannot see.
 - **Same client:** worked out from the proposals (email, or company name), with no separate client list to keep in step. It shows salespeople the owner and status of a colleague's proposal for the same client, but not its content.
 - **PDF:** `pdfkit` with a bundled font. Built-in PDF fonts cannot print ₦. A headless browser is too heavy for Vercel.
@@ -187,7 +194,7 @@ You record the Loom and answer the reflection questions yourself. I'll produce t
 
 ## Left out, and risks
 
-- **Left out:** Word uploads and exports, approver alert emails, client accept/sign, CRM sync, editable email text, custom permissions per user. Approvers see waiting proposals in the register.
+- **Left out:** Word uploads and exports, client accept/sign, CRM sync, editable email text, custom permissions per user, permanent delete, sending a sent proposal again to another address.
 - **Approval cannot be undone once the email leaves.** The confirmation step showing the recipient is the last check.
 - **Admin self-approval means one person can send a proposal alone.** The log shows when that happened.
 - **Demo logins can send real email** from your Gmail to any address. Share them only with graders and revoke the app password after grading.

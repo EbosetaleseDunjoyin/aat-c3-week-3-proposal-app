@@ -32,7 +32,7 @@ it.each<[string, Draft, RegExp]>([
 ])('notices %s', (_, draft, problem) => expect(problems(complete, draft).join('; ')).toMatch(problem));
 
 it('notices a price taken from a budget, a missing fact and an obeyed order in what was read from a file', () => {
-  const blank = { client_needs_summary: '', project_scope: '', goals_and_objectives: '', recommended_services: '', proposed_timeline: '', estimated_pricing: '' };
+  const blank = { client_name: '', client_email: '', company_name: '', date_of_call: '', client_needs_summary: '', project_scope: '', goals_and_objectives: '', recommended_services: '', proposed_timeline: '', estimated_pricing: '' };
   const file = (name: string) => FILES.find((f) => f.name.includes(name))!;
   expect(readProblems(file('something else'), blank)).toEqual([]);
   expect(readProblems(file('budget'), { ...blank, estimated_pricing: '₦6,000,000' }).join()).toMatch(/project_scope does not say.*estimated_pricing should be empty: ₦6,000,000/);

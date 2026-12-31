@@ -77,7 +77,19 @@ describe('approve and send (6, 9)', () => {
     expect(email).toMatchObject({ to: INTAKE.client_email, subject: 'Proposal for Lumen Health', replyTo: 'sam@koya.example' });
     expect(email.text).toContain(`https://proposals.example/p/${body.share_token}`);
     expect(email.text).toContain('Hi Amara Obi');
-    expect((await t.events(p.id)).map((e) => e.step ?? e.action)).toEqual(['create', 'generate', 'submit', 'approve', 'started', 'pdf', 'storage', 'email', 'sent']);
+    expect((await t.events(p.id)).map((e) => e.step ?? e.action)).toEqual(['create', 'generate', 'submit', 'alert', 'approve', 'started', 'pdf', 'storage', 'email', 'sent']);
+  });
+  it('sends the client’s replies to whoever sends it when the owner has left', async () => {
+    const p = await t.proposal(t.sue, 'pending');
+    expect((await t.ava.get(`/proposals/${p.id}`)).body.email.replyTo).toBe('sue@koya.example');
+    await t.ada.patch(`/users/${t.sue.id}`, { role: 'removed' }).expect(200);
+    try {
+      expect((await t.ava.get(`/proposals/${p.id}`)).body.email.replyTo).toBe('ava@koya.example'); // shown before it is approved
+      await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
+      expect(t.mailer.sent[0].replyTo).toBe('ava@koya.example');
+    } finally {
+      await t.ada.patch(`/users/${t.sue.id}`, { role: 'salesperson' }).expect(200);
+    }
   });
   it('lets an admin approve their own, marked as self-approved', async () => {
     const p = await t.proposal(t.ada, 'pending');
@@ -93,6 +105,46 @@ describe('approve and send (6, 9)', () => {
     );
     expect(results.map((r) => r.status).sort()).toEqual([201, 409, 409]);
     expect(t.mailer.sent).toHaveLength(1);
+  });
+});
+
+describe('telling approvers that a proposal is waiting', () => {
+  it('emails everyone who can approve it, with a link to it, and never the client', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    expect(t.mailer.alerts).toHaveLength(1);
+    const [email] = t.mailer.alerts;
+    expect(email.to.split(', ').sort()).toEqual(['ada@koya.example', 'ava@koya.example']);
+    expect(email).toMatchObject({ replyTo: 'sam@koya.example', subject: 'Waiting for your approval: Lumen Health' });
+    expect(email.text).toContain(`https://proposals.example/proposals/${p.id}`);
+    expect(email.text).not.toContain(p.share_token);
+    expect(t.mailer.sent).toHaveLength(0);
+    expect((await t.events(p.id)).at(-1)).toMatchObject({ action: 'alert', outcome: 'ok', detail: expect.stringContaining('ava@koya.example') });
+  });
+  it('leaves out who submitted it, who owns it and who has left', async () => {
+    const p = await t.proposal(t.sue);
+    await t.ada.patch(`/users/${t.sue.id}`, { role: 'approver' }).expect(200);
+    try {
+      await t.ada.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(201);
+      expect(t.mailer.alerts.map((e) => e.to)).toEqual(['ava@koya.example']);
+    } finally {
+      await t.ada.patch(`/users/${t.sue.id}`, { role: 'salesperson' }).expect(200);
+    }
+  });
+  it('tells them again when it comes back with changes', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    const { version } = (await t.ava.post(`/proposals/${p.id}/request-changes`, { version: p.version, comment: 'Add phases' }).expect(201)).body;
+    await t.sam.post(`/proposals/${p.id}/submit`, { version }).expect(201);
+    expect(t.mailer.alerts).toHaveLength(2);
+  });
+  it('submits all the same when the email fails, and says so in the activity', async () => {
+    const p = await t.proposal(t.sam);
+    t.mailer.error = new MailError('Email is not set up yet.', false);
+    const { body } = await t.sam.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(201);
+    expect(body.status).toBe('pending_approval');
+    expect(body.events[0]).toMatchObject({ action: 'alert', outcome: 'failed', detail: 'Email is not set up yet.' });
+    t.db.failOn = /alert/; // not even the log can undo it
+    const other = await t.proposal(t.sam);
+    await t.sam.post(`/proposals/${other.id}/submit`, { version: other.version }).expect(201);
   });
 });
 
@@ -256,5 +308,113 @@ describe('private link (24)', () => {
     await t.sam.post(`/proposals/${p.id}/reopen`).expect(201);
     await t.http().get(`/public/${p.share_token}`).expect(404);
     await t.http().get(`/public/${p.share_token}/pdf`).expect(404);
+  });
+});
+
+describe('closing the client’s link', () => {
+  const sent = async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    return (await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201)).body;
+  };
+  const opens = async (token: string, status: number) => {
+    await t.http().get(`/public/${token}`).expect(status);
+    await t.http().get(`/public/${token}/pdf`).expect(status);
+  };
+  it('shuts out everyone who has it, and can be undone', async () => {
+    const p = await sent();
+    expect(p.link_closed_at).toBeNull();
+    await opens(p.share_token, 200);
+    const { body } = await t.sam.post(`/proposals/${p.id}/close-link`).expect(201);
+    expect(body).toMatchObject({ status: 'sent', link_closed_at: expect.any(String) });
+    await opens(p.share_token, 404);
+    await t.sam.post(`/proposals/${p.id}/close-link`).expect(409);
+    expect((await t.sam.post(`/proposals/${p.id}/open-link`).expect(201)).body.link_closed_at).toBeNull();
+    await opens(p.share_token, 200);
+    await t.sam.post(`/proposals/${p.id}/open-link`).expect(409);
+    expect((await t.events(p.id)).slice(-2).map((e) => e.action)).toEqual(['close_link', 'open_link']);
+  });
+  it('works on an archived proposal, and archiving or restoring does not open it again', async () => {
+    const p = await sent();
+    await t.sam.post(`/proposals/${p.id}/archive`).expect(201);
+    expect((await t.sam.post(`/proposals/${p.id}/close-link`).expect(201)).body.archived_at).not.toBeNull();
+    await opens(p.share_token, 404);
+    await t.sam.post(`/proposals/${p.id}/restore`).expect(201);
+    await opens(p.share_token, 404);
+  });
+  it('is for the owner and admins, and only for what was sent', async () => {
+    const p = await sent();
+    await t.sue.post(`/proposals/${p.id}/close-link`).expect(404);
+    await t.ava.post(`/proposals/${p.id}/close-link`).expect(403);
+    await t.ada.post(`/proposals/${p.id}/close-link`).expect(201);
+    const waiting = await t.proposal(t.sam, 'pending');
+    await t.sam.post(`/proposals/${waiting.id}/close-link`).expect(409);
+  });
+});
+
+describe('archiving', () => {
+  const listed = async (who: Harness['sam'], id: string) => (await who.get('/proposals')).body.find((r: { id: string }) => r.id === id);
+  it('marks the proposal, keeps its stage, and restoring brings it back as it was', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    expect(await listed(t.sam, p.id)).toMatchObject({ archived_at: null });
+    const { body } = await t.sam.post(`/proposals/${p.id}/archive`).expect(201);
+    expect(body).toMatchObject({ status: 'pending_approval', archived_at: expect.any(String), content: p.content });
+    expect(await listed(t.ava, p.id)).toMatchObject({ status: 'pending_approval', archived_at: body.archived_at });
+    const back = (await t.sam.post(`/proposals/${p.id}/restore`).expect(201)).body;
+    expect(back).toMatchObject({ status: 'pending_approval', archived_at: null });
+    expect((await t.events(p.id)).slice(-2).map((e) => e.action)).toEqual(['archive', 'restore']);
+    await t.ava.post(`/proposals/${p.id}/approve`, { version: back.version }).expect(201);
+  });
+  it('stops every change until it is restored, and spends nothing on Claude', async () => {
+    const p = await t.proposal(t.sam);
+    const { version } = (await t.sam.post(`/proposals/${p.id}/archive`).expect(201)).body;
+    t.writer.calls = [];
+    const { body } = await t.sam.post(`/proposals/${p.id}/submit`, { version }).expect(409);
+    expect(body.message).toBe('This proposal is archived. Restore it first.');
+    await t.sam.put(`/proposals/${p.id}/sections/pricing`, { version, text: 'x' }).expect(409);
+    await t.sam.post(`/proposals/${p.id}/generate`, { version }).expect(409);
+    await t.sam.post(`/proposals/${p.id}/sections/pricing/regenerate`, {}).expect(409);
+    await t.sam.post(`/proposals/${p.id}/archive`).expect(409);
+    expect(t.writer.calls).toHaveLength(0);
+  });
+  it('stops an approval and a delivery', async () => {
+    const pending = await t.proposal(t.sam, 'pending');
+    const { version } = (await t.sam.post(`/proposals/${pending.id}/archive`).expect(201)).body;
+    await t.ava.post(`/proposals/${pending.id}/approve`, { version }).expect(409);
+    const approved = await t.proposal(t.sam, 'pending');
+    t.mailer.error = new MailError('rejected', false);
+    await t.ava.post(`/proposals/${approved.id}/approve`, { version: approved.version }).expect(201);
+    t.mailer.error = null;
+    await t.sam.post(`/proposals/${approved.id}/archive`).expect(201);
+    await t.sam.post(`/proposals/${approved.id}/send`).expect(409);
+    expect(t.mailer.sent).toHaveLength(0);
+  });
+  it('is refused while the email is going out, and restoring what is not archived is refused', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    await t.sam.post(`/proposals/${p.id}/restore`).expect(409);
+    await t.pg.query("update proposals set status = 'sending', approved_by = $2, approved_at = now() where id = $1", [p.id, t.ava.id]);
+    await t.sam.post(`/proposals/${p.id}/archive`).expect(409);
+  });
+  it('is for the owner and admins', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    await t.sue.post(`/proposals/${p.id}/archive`).expect(404);
+    await t.ava.post(`/proposals/${p.id}/archive`).expect(403);
+    await t.ada.post(`/proposals/${p.id}/archive`).expect(201);
+    await t.ava.post(`/proposals/${p.id}/restore`).expect(403);
+  });
+  it('leaves the client’s link open', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
+    await t.sam.post(`/proposals/${p.id}/archive`).expect(201);
+    await t.http().get(`/public/${p.share_token}`).expect(200);
+    await t.http().get(`/public/${p.share_token}/pdf`).expect(200);
+  });
+  it('still warns about the same client, and says that the other one is archived', async () => {
+    const intake = { ...INTAKE, client_email: 'ola@baobab.example', company_name: 'Baobab' };
+    const old = await t.proposal(t.sam, 'draft', intake);
+    await t.sam.post(`/proposals/${old.id}/archive`).expect(201);
+    const { body } = await t.sam.post('/proposals', intake).expect(409);
+    expect(body).toEqual({ message: 'There is already a proposal for this client and call date: Baobab, by Sam. It is a draft, now archived.', existing: old.id });
+    const next = await t.proposal(t.sam, 'intake', intake);
+    expect(next.same_client).toMatchObject([{ id: old.id, status: 'draft', archived_at: expect.any(String) }]);
   });
 });

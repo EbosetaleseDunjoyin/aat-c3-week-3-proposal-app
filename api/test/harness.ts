@@ -98,13 +98,14 @@ class TestDb extends Db {
 class FakeIdentity extends Identity {
   removed: string[] = [];
   signedOut: string[] = [];
+  private passwords = new Map<string, string>();
   constructor(private readonly pg: PGlite) {
     super();
   }
-  /** Everyone's password is "preview". */
+  /** Everyone's password is "preview", until it is changed. */
   async signIn(email: string, password: string) {
     const { rows } = await this.pg.query<{ user_id: string }>('select user_id from profiles where email = $1', [email]);
-    return password === 'preview' && rows[0] ? this.session(rows[0].user_id) : null;
+    return rows[0] && password === this.passwords.get(rows[0].user_id) ? this.session(rows[0].user_id) : null;
   }
   async refresh(token: string) {
     return token.startsWith('refresh:') ? this.session(token.slice(8)) : null;
@@ -116,10 +117,14 @@ class FakeIdentity extends Identity {
   async verify(token: string) {
     return token.startsWith('good:') ? token.slice(5) : null;
   }
-  async create() {
+  async create(_email = '', password = 'preview') {
     const id = randomUUID();
+    this.passwords.set(id, password);
     await this.pg.query('insert into auth.users (id) values ($1)', [id]);
     return id;
+  }
+  async setPassword(id: string, password: string) {
+    this.passwords.set(id, password);
   }
   async remove(id: string) {
     this.removed.push(id);
@@ -130,6 +135,7 @@ class FakeWriter extends Writer {
   draft: Draft = { content: CONTENT, gaps: [], materials_used: [] };
   section = 'The estimated cost is $12,000, paid in two parts.';
   found: Facts = {
+    client_name: 'Amara Obi', client_email: '', company_name: 'Lumen Health', date_of_call: '2026-12-18',
     client_needs_summary: 'New staff wait three weeks for access.', project_scope: 'An onboarding portal.', goals_and_objectives: 'Three days.',
     recommended_services: 'Portal build and training', proposed_timeline: '', estimated_pricing: '$12,000',
   };
@@ -171,12 +177,15 @@ class FakeFiles extends Files {
 }
 
 class FakeMailer extends Mailer {
+  /** To clients. */
   sent: Email[] = [];
+  /** To colleagues. */
+  alerts: Email[] = [];
   error: MailError | null = null;
   async send(email: Email) {
     await new Promise((r) => setTimeout(r, 5)); // long enough for a second click to race
     if (this.error) throw this.error;
-    this.sent.push(email);
+    (email.to.includes('@koya.example') ? this.alerts : this.sent).push(email);
   }
 }
 
@@ -238,6 +247,7 @@ export async function start() {
     files.failPut = false;
     mailer.error = null;
     mailer.sent = [];
+    mailer.alerts = [];
   };
   return {
     app, pg, db, identity, writer, files, mailer, as, sam, sue, ava, ada, proposal, events, reset,

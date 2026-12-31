@@ -2,10 +2,10 @@ import {
   ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, UnprocessableEntityException, UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
-import type { User } from '../auth/permissions.js';
+import { PERMISSIONS, type User } from '../auth/permissions.js';
 import { MODEL } from '../config.js';
 import { Db } from '../db.js';
-import { clientEmail } from '../delivery/email.js';
+import { approvalEmail, clientEmail } from '../delivery/email.js';
 import { Files } from '../delivery/files.js';
 import { MailError, Mailer } from '../delivery/mailer.js';
 import { renderPdf } from '../delivery/pdf.js';
@@ -22,6 +22,7 @@ type Proposal = Record<Exclude<keyof Intake, 'date_of_call'>, string> & {
   id: string;
   owner_id: string;
   owner_email: string;
+  owner_role: User['role'];
   date_of_call: string | null;
   status: Status;
   version: number;
@@ -32,6 +33,8 @@ type Proposal = Record<Exclude<keyof Intake, 'date_of_call'>, string> & {
   share_token: string;
   pdf_path: string | null;
   last_error: { step: string; message: string; maybe_sent: boolean } | null;
+  archived_at: string | null;
+  link_closed_at: string | null;
   updated_at: string;
   materials: MaterialRow[];
 };
@@ -57,6 +60,7 @@ interface Event {
 
 const EDITABLE: Status[] = ['draft', 'changes_requested'];
 const APPROVED: Status[] = ['approved', 'sending', 'sent'];
+const NOT_SENDING: Status[] = ['draft', 'pending_approval', 'changes_requested', 'approved', 'sent'];
 const LABEL: Record<Status, string> = {
   draft: 'a draft',
   pending_approval: 'waiting for approval',
@@ -95,7 +99,7 @@ export class ProposalsService {
     return {
       ...p,
       materials: materials.map(({ id, name, kind, size_bytes }) => ({ id, name, kind, size_bytes })),
-      email: clientEmail(p),
+      email: { ...clientEmail(p), replyTo: repliesTo(p, user) },
       checks: {
         blockers: blockers(p),
         // A question is answered once its marker is gone from the text
@@ -142,7 +146,7 @@ export class ProposalsService {
     return this.detail(user, id);
   }
 
-  /** What a file says about the call, for the salesperson to check. Neither the file nor the answer is saved. */
+  /** What a file says about the call, for the salesperson to check. Saves nothing: the web app attaches the file once there is a proposal. */
   async readFile(user: User, input: Upload) {
     const material = checked(input);
     await this.payFor(user);
@@ -173,6 +177,14 @@ export class ProposalsService {
       throw error;
     }
     return this.detail(user, id);
+  }
+
+  async material(user: User, id: string, materialId: string) {
+    const m = (await this.find(user, id)).materials.find((m) => m.id === materialId);
+    if (!m) throw new NotFoundException('Attachment not found.');
+    return m.kind === 'pdf'
+      ? { type: 'application/pdf', bytes: await this.fetch(m.storage_path!) }
+      : { type: 'text/plain; charset=utf-8', bytes: Buffer.from(m.text!) };
   }
 
   async removeMaterial(user: User, id: string, materialId: string) {
@@ -216,12 +228,29 @@ export class ProposalsService {
   // ---- approval
 
   async submit(user: User, id: string, version: number) {
-    await this.change(user, id, { from: EDITABLE, version, event: { action: 'submit' } }, (p) => {
+    const submitted = await this.change(user, id, { from: EDITABLE, version, event: { action: 'submit' } }, (p) => {
       const problems = blockers(p);
       if (problems.length) throw new UnprocessableEntityException(problems.map((b) => b.message).join(' '));
       return { status: 'pending_approval', submitted_at: new Date(), review_comment: null };
     });
+    await this.alertApprovers(user, submitted);
     return this.detail(user, id);
+  }
+
+  /** The proposal is waiting whether or not this works, so a failure only goes in the activity log. */
+  private async alertApprovers(user: User, p: Proposal) {
+    const event: Event = { action: 'alert' };
+    try {
+      const people = (await this.db.call<User[]>('list_profiles'))
+        .filter((u) => PERMISSIONS[u.role].includes('proposal.review') && u.id !== user.id && u.id !== p.owner_id);
+      if (!people.length) return;
+      const to = people.map((u) => u.email).join(', ');
+      await this.mailer.send({ ...approvalEmail(p, user.full_name), to, replyTo: user.email });
+      event.detail = `To ${to}`;
+    } catch (error) {
+      Object.assign(event, { outcome: 'failed', detail: messageOf(error) });
+    }
+    await this.log(user, p.id, event).catch((e) => this.logger.warn(`Proposal ${p.id}: ${messageOf(e)}`));
   }
 
   async requestChanges(user: User, id: string, version: number, comment: string) {
@@ -247,6 +276,30 @@ export class ProposalsService {
     await this.change(user, id, { from: ['approved'], event: { action: 'reopen', detail: 'Approval cleared' } }, () => ({
       status: 'draft', approved_by: null, approved_at: null, last_error: null,
     }));
+    return this.detail(user, id);
+  }
+
+  // ---- archive
+
+  /** Off the list and locked, but nothing is lost, and a client who has the link can still open it. */
+  async archive(user: User, id: string) {
+    await this.change(user, id, { from: NOT_SENDING, event: { action: 'archive' } }, () => ({ archived_at: new Date() }));
+    return this.detail(user, id);
+  }
+
+  async restore(user: User, id: string) {
+    await this.change(user, id, { from: NOT_SENDING, archived: true, event: { action: 'restore' } }, () => ({ archived_at: null }));
+    return this.detail(user, id);
+  }
+
+  // ---- the client's link, after sending
+
+  /** Closing it shuts out everyone who has it. What the client already downloaded stays with them. */
+  async setLink(user: User, id: string, open: boolean) {
+    await this.change(user, id, { from: ['sent'], archived: 'either', event: { action: open ? 'open_link' : 'close_link' } }, (p) => {
+      if (open === !p.link_closed_at) throw new ConflictException(`The client’s link is already ${open ? 'open' : 'closed'}.`);
+      return { link_closed_at: open ? null : new Date() };
+    });
     return this.detail(user, id);
   }
 
@@ -278,7 +331,7 @@ export class ProposalsService {
       await this.files.put(pdfPath, pdf, 'application/pdf');
       await done('storage');
       step = 'email';
-      await this.mailer.send({ ...clientEmail(p), replyTo: p.owner_email });
+      await this.mailer.send({ ...clientEmail(p), replyTo: repliesTo(p, user) });
     } catch (error) {
       if (error instanceof StepError) step = error.step;
       const maybeSent = error instanceof MailError && error.maybeSent;
@@ -352,10 +405,12 @@ export class ProposalsService {
   private async change(
     user: User,
     id: string,
-    rule: { from: Status[]; version?: number; event: Event | Event[]; attach?: MaterialRow; detach?: string },
+    rule: { from: Status[]; archived?: true | 'either'; version?: number; event: Event | Event[]; attach?: MaterialRow; detach?: string },
     update: (p: Proposal) => object,
   ): Promise<Proposal> {
     const p = await this.find(user, id);
+    if (p.archived_at && !rule.archived) throw archived();
+    if (!p.archived_at && rule.archived === true) throw new ConflictException('This proposal is not archived.');
     if (!rule.from.includes(p.status)) throw new ConflictException(`This proposal is ${LABEL[p.status]}, so that is not possible now.`);
     if (rule.version !== undefined && rule.version !== p.version) throw stale();
     const set = update(p); // may also fill in the event
@@ -380,8 +435,8 @@ export class ProposalsService {
   private write<T>(fn: string, args: object) {
     return this.db.call<T>(fn, args).catch((cause) => {
       if (cause.code === 'KDUP1') {
-        const { id, owner_name, company_name, status } = JSON.parse(cause.message) as { id: string | null; owner_name: string; company_name: string; status: Status };
-        throw new ConflictException({ message: `There is already a proposal for this client and call date: ${company_name}, by ${owner_name}. It is ${LABEL[status]}.`, existing: id });
+        const { id, owner_name, company_name, status, archived } = JSON.parse(cause.message) as { id: string | null; owner_name: string; company_name: string; status: Status; archived: boolean };
+        throw new ConflictException({ message: `There is already a proposal for this client and call date: ${company_name}, by ${owner_name}. It is ${LABEL[status]}${archived ? ', now archived' : ''}.`, existing: id });
       }
       if (fn !== 'log_events' && cause.code !== 'KLOG1') throw cause;
       throw new StepError('log', 'The activity log could not be written, so this step was stopped.', 500, { cause });
@@ -400,6 +455,7 @@ export class ProposalsService {
   /** What Claude needs to write, if this person may ask for it now. */
   private async writable(user: User, id: string) {
     const p = await this.find(user, id);
+    if (p.archived_at) throw archived();
     if (!EDITABLE.includes(p.status)) throw new ConflictException(`This proposal is ${LABEL[p.status]}, so it cannot be changed.`);
     await this.payFor(user);
     const materials: Material[] = await Promise.all(
@@ -425,6 +481,9 @@ export class ProposalsService {
 }
 
 const stale = () => new ConflictException('Someone changed this proposal since you opened it. Reload to see the latest version.');
+const archived = () => new ConflictException('This proposal is archived. Restore it first.');
+/** Whoever has left no longer reads their mail, so then it is the person who sends it. */
+const repliesTo = (p: Pick<Proposal, 'owner_role' | 'owner_email'>, sender: User) => (p.owner_role === 'removed' ? sender.email : p.owner_email);
 const intakeOf = (p: Proposal) => Object.fromEntries(INTAKE_FIELDS.map((f) => [f, p[f]])) as Intake;
 
 /** Approvers cannot approve their own work. Admins can. */

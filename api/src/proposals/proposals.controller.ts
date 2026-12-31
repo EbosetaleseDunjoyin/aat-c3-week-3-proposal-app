@@ -26,6 +26,13 @@ const Intake = z.object({
 }).partial();
 const NewProposal = Intake.required({ client_name: true, client_email: true, company_name: true, date_of_call: true })
   .extend({ separate: z.literal(true).optional() }); // saved even though this client and call date already have one
+/** What a file says is only a suggestion. A detail that could not be saved is left blank, for the person to type. */
+const Found = z.looseObject({
+  client_name: Intake.shape.client_name.catch(''),
+  client_email: Intake.shape.client_email.catch(''),
+  company_name: Intake.shape.company_name.catch(''),
+  date_of_call: Intake.shape.date_of_call.catch(''),
+});
 const Version = z.object({ version: z.int() });
 const EditIntake = Intake.extend(Version.shape);
 const Section = z.enum(SECTION_KEYS);
@@ -70,9 +77,9 @@ export class ProposalsController {
   @Post('read-file')
   @Require('proposal.write')
   @UseInterceptors(OneFile)
-  readFile(@CurrentUser() user: User, @UploadedFile() file: Express.Multer.File | undefined) {
+  async readFile(@CurrentUser() user: User, @UploadedFile() file: Express.Multer.File | undefined) {
     if (!file) throw new BadRequestException('Choose a file to read.');
-    return this.proposals.readFile(user, uploaded(file));
+    return Found.parse(await this.proposals.readFile(user, uploaded(file)));
   }
 
   @Get(':id')
@@ -104,6 +111,12 @@ export class ProposalsController {
   ) {
     const key = IdempotencyKey.parse(idempotencyKey);
     return this.proposals.addMaterial(user, id, key, file ? uploaded(file) : PastedText.parse(body));
+  }
+
+  @Get(':id/materials/:materialId')
+  async material(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Param('materialId', ParseUUIDPipe) materialId: string) {
+    const { type, bytes } = await this.proposals.material(user, id, materialId);
+    return new StreamableFile(bytes, { type, disposition: 'attachment' });
   }
 
   @Delete(':id/materials/:materialId')
@@ -158,6 +171,30 @@ export class ProposalsController {
   @Require('proposal.write')
   reopen(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
     return this.proposals.reopen(user, id);
+  }
+
+  @Post(':id/archive')
+  @Require('proposal.write')
+  archive(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.proposals.archive(user, id);
+  }
+
+  @Post(':id/restore')
+  @Require('proposal.write')
+  restore(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.proposals.restore(user, id);
+  }
+
+  @Post(':id/close-link')
+  @Require('proposal.write')
+  closeLink(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.proposals.setLink(user, id, false);
+  }
+
+  @Post(':id/open-link')
+  @Require('proposal.write')
+  openLink(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
+    return this.proposals.setLink(user, id, true);
   }
 
   @Post(':id/send')

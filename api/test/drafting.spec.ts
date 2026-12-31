@@ -111,6 +111,23 @@ describe('supporting material (3, 23)', () => {
     expect(body.materials).toEqual([]);
     expect(body.version).toBe(p.version);
   });
+  it('gives back the file that was attached, to people who can open the proposal and nobody else', async () => {
+    const p = await t.proposal(t.sam);
+    await upload(p.id, 'call.pdf', Buffer.from('%PDF-1.7 fake')).expect(201);
+    const { materials } = (await upload(p.id, 'notes.txt', Buffer.from('Café, 8 weeks')).expect(201)).body as { materials: { id: string; name: string }[] };
+    const at = (name: string, id = p.id) => `/proposals/${id}/materials/${materials.find((m) => m.name === name)!.id}`;
+    const pdf = await t.sam.get(at('call.pdf')).expect(200).expect('Content-Type', 'application/pdf');
+    expect(pdf.body.toString()).toBe('%PDF-1.7 fake');
+    expect((await t.sam.get(at('notes.txt')).expect(200).expect('Content-Type', 'text/plain; charset=utf-8')).text).toBe('Café, 8 weeks');
+
+    await t.http().get(at('call.pdf')).expect(401);
+    await t.sue.get(at('call.pdf')).expect(404);
+    await t.sue.get(at('call.pdf', (await t.proposal(t.sue)).id)).expect(404); // not through a proposal of her own either
+    await t.ava.get(at('call.pdf')).expect(404); // approvers see it from when it is submitted
+    await t.sam.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(201);
+    await t.ava.get(at('call.pdf')).expect(200);
+    await t.sam.get(`/proposals/${p.id}/materials/${randomUUID()}`).expect(404);
+  });
   it('allows five attachments and lets one be removed', async () => {
     const p = await t.proposal(t.sam, 'intake');
     for (let i = 0; i < 5; i++) await t.sam.post(`/proposals/${p.id}/materials`, { name: `n${i}`, text: 'x' }).expect(201);
@@ -141,6 +158,18 @@ describe('filling in the call details from a file', () => {
     expect(t.writer.reads).toEqual([{ name: 'Résumé d’appel.pdf', pdf: Buffer.from('%PDF-1.7 fake') }, { name: 'notes.txt', text: '8 weeks' }]);
     expect((await t.sam.get('/proposals')).body).toHaveLength(before);
     expect(t.files.stored.size).toBe(stored);
+  });
+  it('leaves a client detail blank when it could not be saved, and keeps the rest', async () => {
+    const { found } = t.writer;
+    try {
+      t.writer.found = { ...found, client_name: 'Amara\nObi', client_email: 'amara at lumen', company_name: ' Lumen Health ', date_of_call: '20 December' };
+      const { body } = await read('notes.txt', Buffer.from('x')).expect(201);
+      expect(body).toEqual({ ...found, client_name: '', client_email: '', company_name: 'Lumen Health', date_of_call: '' });
+      t.writer.found = { ...found, client_email: 'Amara@Lumen.example' };
+      expect((await read('notes.txt', Buffer.from('x')).expect(201)).body.client_email).toBe('amara@lumen.example');
+    } finally {
+      t.writer.found = found;
+    }
   });
   it('refuses files it cannot read, before paying for Claude', async () => {
     expect((await read('plan.docx', Buffer.from('PK')).expect(415)).body.message).toMatch(/PDF, TXT or MD/);
@@ -217,7 +246,7 @@ describe('two people with the same client', () => {
   it('tells each who else has a proposal, and opens only what they may see', async () => {
     const sues = await t.proposal(t.sue, 'draft', { ...acme, client_email: 'Jo@Acme.example', company_name: 'Acme Ltd' });
     const sams = await t.proposal(t.sam, 'pending', acme);
-    expect(sams.same_client).toEqual([{ id: null, owner_name: 'Sue', company_name: 'Acme Ltd', status: 'draft', updated_at: expect.any(String) }]);
+    expect(sams.same_client).toEqual([{ id: null, owner_name: 'Sue', company_name: 'Acme Ltd', status: 'draft', archived_at: null, updated_at: expect.any(String) }]);
     expect((await t.ava.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: null, owner_name: 'Sue' }]);
     expect((await t.ada.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: sues.id }]);
   });

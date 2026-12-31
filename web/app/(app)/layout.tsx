@@ -1,5 +1,5 @@
 'use client';
-import { LogOut } from 'lucide-react';
+import { LogOut, UserRound } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
@@ -73,10 +73,15 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
           </nav>
           {me ? (
             <>
-              <p className="text-right text-sm leading-tight max-sm:hidden">
-                <span className="block font-medium">{me.full_name}</span>
-                <span className="text-muted-foreground capitalize">{me.role}</span>
-              </p>
+              <Link
+                href="/account" aria-current={path === '/account' ? 'page' : undefined}
+                className="rounded-lg px-3 py-1.5 text-right text-sm leading-tight hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none aria-[current]:bg-accent max-sm:p-2.5"
+              >
+                <UserRound aria-hidden className="size-4 sm:hidden" />
+                <span className="block font-medium max-sm:hidden">{me.full_name}</span>
+                <span className="text-muted-foreground capitalize max-sm:hidden">{me.role}</span>
+                <span className="sr-only"> Your account</span>
+              </Link>
               <ThemePicker />
               <Button variant="ghost" className="px-3" onClick={signOut}>
                 <LogOut aria-hidden /><span className="max-sm:sr-only">Sign out</span>

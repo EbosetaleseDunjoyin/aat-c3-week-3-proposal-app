@@ -12,13 +12,16 @@ export const SECTION_KEYS = Object.keys(SECTIONS) as SectionKey[];
 export type Content = Record<SectionKey, string>;
 
 export type Status = 'draft' | 'pending_approval' | 'changes_requested' | 'approved' | 'sending' | 'sent';
-export const STATUS: Record<Status, string> = {
+/** Where a proposal is listed. An archived one keeps its status, so it can go back to it. */
+export type Stage = Status | 'archived';
+export const STATUS: Record<Stage, string> = {
   draft: 'Draft',
   pending_approval: 'Waiting for approval',
   changes_requested: 'Changes requested',
   approved: 'Approved, not sent',
   sending: 'Sending',
   sent: 'Sent',
+  archived: 'Archived',
 };
 
 export type Role = 'salesperson' | 'approver' | 'admin' | 'removed';
@@ -57,6 +60,7 @@ export interface ProposalRow {
   status: Status;
   created_at: string;
   updated_at: string;
+  archived_at: string | null;
   has_error: boolean;
 }
 
@@ -69,12 +73,14 @@ export interface Proposal extends Intake {
   content: Content | null;
   materials_used: { name: string; how: string }[];
   /** Other proposals for this client. The id is null when you may not open it. */
-  same_client: { id: string | null; owner_name: string; company_name: string; status: Status; updated_at: string }[];
+  same_client: { id: string | null; owner_name: string; company_name: string; status: Status; archived_at: string | null; updated_at: string }[];
   materials: { id: string; name: string; kind: 'text' | 'pdf'; size_bytes: number }[];
   review_comment: string | null;
   approved_by_name: string | null;
   approved_at: string | null;
   sent_at: string | null;
+  archived_at: string | null;
+  link_closed_at: string | null;
   share_token: string;
   last_error: { step: string; message: string; maybe_sent: boolean } | null;
   events: {
@@ -86,7 +92,7 @@ export interface Proposal extends Intake {
     created_at: string;
     actor_name: string | null;
   }[];
-  email: { to: string; subject: string; text: string };
+  email: { to: string; replyTo: string; subject: string; text: string };
   checks: {
     /** at: the section or call detail to fix. Null when there is no proposal text yet. */
     blockers: { at: SectionKey | keyof Intake | null; message: string }[];

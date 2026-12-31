@@ -1,6 +1,6 @@
 'use client';
 import { useState } from 'react';
-import { api, errorText } from '@/lib/api';
+import { api, download, errorText } from '@/lib/api';
 import type { Proposal } from '@/lib/types';
 import { Field } from './field';
 import { FileButton } from './file-button';
@@ -31,6 +31,12 @@ export function Attachments({ proposal: p, editable, onChange }: { proposal: Pro
     }
   }
 
+  function open({ id, name }: Proposal['materials'][number]) {
+    setError('');
+    // Pasted text has a name but no file type
+    download(`/proposals/${p.id}/materials/${id}`, /\.(pdf|txt|md)$/i.test(name) ? name : `${name}.txt`).catch((e) => setError(errorText(e)));
+  }
+
   async function paste(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const { name, text } = Object.fromEntries(new FormData(event.currentTarget));
@@ -49,7 +55,8 @@ export function Attachments({ proposal: p, editable, onChange }: { proposal: Pro
             return (
               <li key={m.id} className="flex items-start justify-between gap-2 py-2 first:pt-0 last:pb-0">
                 <div>
-                  <strong className="font-medium">{m.name}</strong> <span className="text-muted-foreground">{size(m.size_bytes)}</span>
+                  <Button variant="link" className="h-auto justify-start p-0 text-left wrap-anywhere whitespace-normal" aria-label={`Download ${m.name}`} onClick={() => open(m)}>{m.name}</Button>{' '}
+                  <span className="text-muted-foreground">{size(m.size_bytes)}</span>
                   {used && <p className="text-muted-foreground">{used.how}</p>}
                 </div>
                 {editable && (

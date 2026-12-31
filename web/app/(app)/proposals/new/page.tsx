@@ -4,7 +4,7 @@ import { useState } from 'react';
 import { BackLink } from '@/components/back-link';
 import { IntakeForm } from '@/components/intake-form';
 import { useMe } from '@/components/me';
-import { api } from '@/lib/api';
+import { api, errorText } from '@/lib/api';
 import type { Proposal } from '@/lib/types';
 
 export default function NewProposal() {
@@ -16,14 +16,19 @@ export default function NewProposal() {
       <div className="grid gap-2">
         <BackLink unsaved={typed} />
         <h1>New proposal</h1>
-        <p className="max-w-prose text-muted-foreground">Fill in what you know from the call, or let a file do it. Next, you can attach supporting material and have the draft written.</p>
+        <p className="max-w-prose text-muted-foreground">Start with a file from the call, or fill it in yourself. Next, you can attach supporting material and have the draft written.</p>
       </div>
       <IntakeForm
         initial={{ salesperson_name: me.full_name }}
         action="Save and continue"
         onEdit={() => setTyped(true)}
-        onSave={async (values, separate) => {
+        onSave={async (values, separate, files) => {
           const p = await api.post<Proposal>('/proposals', separate ? { ...values, separate } : values);
+          for (const file of files) {
+            // Not an error on this page: saving again would make a second proposal
+            await api.upload(`/proposals/${p.id}/materials`, file)
+              .catch((e) => alert(`The proposal is saved, but ${file.name} is not attached. ${errorText(e)} You can attach it on the next page.`));
+          }
           router.push(`/proposals/${p.id}`);
         }}
       />

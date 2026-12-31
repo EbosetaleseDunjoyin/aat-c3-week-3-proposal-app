@@ -1,4 +1,4 @@
-import type { Content, FACT_FIELDS, Gap, Intake, SectionKey } from '../proposals/sections.js';
+import type { Content, Gap, Intake, READ_FIELDS, SectionKey } from '../proposals/sections.js';
 
 export interface Material {
   name: string;
@@ -21,7 +21,7 @@ export interface Draft {
 }
 
 /** Blank where the file says nothing. */
-export type Facts = Record<(typeof FACT_FIELDS)[number], string>;
+export type Facts = Record<(typeof READ_FIELDS)[number], string>;
 
 export abstract class Writer {
   /** What a file says about the call. A suggestion only: a person checks it before it is saved. */

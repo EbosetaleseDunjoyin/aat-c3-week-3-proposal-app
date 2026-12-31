@@ -41,6 +41,12 @@ Open http://localhost:3000 and sign in with the password `preview` as `sam@koya.
 | `npm run test:e2e` in `web/` | The main journeys in a browser, in preview mode. First run `npx playwright install --only-shell chromium` |
 | `npm run test:live` in `api/` | Thirty-two tests with real Claude calls, good and bad. Needs `api/.env` and costs about $0.10 with Haiku 5.5 |
 
+GitHub runs the first two on every push and pull request (`.github/workflows/tests.yml`). They need no keys.
+
 ## Deploy to Vercel
 
 Create two projects from this repository, one with the root directory `api` and one with `web`. Add the same settings as in the env files. Only the API gets Supabase settings. In the API project, `WEB_URL` is the web app's address. In the web project, `NEXT_PUBLIC_API_URL` is the API's address.
+
+Whenever `supabase/schema.sql` has changed, run it in the SQL Editor before the new code goes live.
+
+To keep a push with failing tests from going live, connect both projects to GitHub and add the two jobs, *API* and *Web app in a browser*, under [Deployment Checks](https://vercel.com/docs/deployment-checks) in each project's settings.

@@ -22,10 +22,12 @@ export const INTAKE_FIELDS = [
   'client_name', 'client_email', 'company_name', 'date_of_call', 'salesperson_name', 'client_needs_summary',
   'project_scope', 'goals_and_objectives', 'recommended_services', 'proposed_timeline', 'estimated_pricing',
 ] as const;
-/** What they told us and what we offer: the boxes a file can fill, and the ones that can state a price. A number in a name, an email or the call date is not one. */
+/** What they told us and what we offer: the boxes that can state a price. A number in a name, an email or the call date is not one. */
 export const FACT_FIELDS = [
   'client_needs_summary', 'project_scope', 'goals_and_objectives', 'recommended_services', 'proposed_timeline', 'estimated_pricing',
 ] as const;
+/** The boxes a file can fill. Not the salesperson, who is the person filling in the form. */
+export const READ_FIELDS = ['client_name', 'client_email', 'company_name', 'date_of_call', ...FACT_FIELDS] as const;
 export type Intake = Record<(typeof INTAKE_FIELDS)[number], string | null>;
 
 const MARKER = /\[To be confirmed\b[^\]]*\]?/i;

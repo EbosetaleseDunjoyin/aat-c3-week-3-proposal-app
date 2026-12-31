@@ -48,8 +48,8 @@ interface Session {
 }
 const saved = (): Session | null => JSON.parse(localStorage.getItem(SESSION) ?? 'null');
 
-async function start(path: string, body: object) {
-  const { access_token, refresh_token, expires_in } = await (await send('POST', path, body)).json();
+async function start(path: string, body: object, as = '') {
+  const { access_token, refresh_token, expires_in } = await (await send('POST', path, body, as)).json();
   const session: Session = { access_token, refresh_token, expires_at: Date.now() + expires_in * 1000 };
   localStorage.setItem(SESSION, JSON.stringify(session));
   return access_token as string;
@@ -83,6 +83,9 @@ async function token(): Promise<string> {
 }
 
 export const signIn = (email: string, password: string) => start('/auth/login', { email, password });
+
+/** The old session ends with the old password, so this keeps the new one. */
+export const changePassword = async (current: string, password: string) => start('/me/password', { current, password }, await token());
 
 export async function signOut() {
   const ending = await token().catch(() => '');
@@ -128,12 +131,13 @@ export const api = {
   },
 };
 
-/** Saves a proposal's PDF on this computer. */
-export async function downloadPdf(p: { id: string; company_name: string }) {
-  const url = URL.createObjectURL(await api.file(`/proposals/${p.id}/pdf`));
-  Object.assign(document.createElement('a'), { href: url, download: `${p.company_name.trim()} proposal.pdf` }).click();
+/** Saves a file from the API on this computer. */
+export async function download(path: string, name: string) {
+  const url = URL.createObjectURL(await api.file(path));
+  Object.assign(document.createElement('a'), { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
+export const downloadPdf = (p: { id: string; company_name: string }) => download(`/proposals/${p.id}/pdf`, `${p.company_name.trim()} proposal.pdf`);
 
 export const errorText = (error: unknown) => {
   if (!(error instanceof Error)) return 'Something went wrong. Try again.';

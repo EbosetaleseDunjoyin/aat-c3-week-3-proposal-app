@@ -48,6 +48,10 @@ create table if not exists proposals (
     status not in ('approved', 'sending', 'sent') or (approved_by is not null and approved_at is not null)
   )
 );
+-- Separate from status, so a restored proposal is where it was
+alter table proposals add column if not exists archived_at timestamptz;
+-- Set when a sent proposal's link should no longer open, for example because it went to the wrong person
+alter table proposals add column if not exists link_closed_at timestamptz;
 create index if not exists proposals_owner on proposals (owner_id, updated_at desc);
 create index if not exists proposals_client on proposals (client_email);
 create index if not exists proposals_company on proposals (lower(company_name));
@@ -125,11 +129,13 @@ create or replace function can_see(p proposals, p_user uuid, p_role text) return
 $$;
 
 -- shortcut: newest 1000 only, because the web app filters what it gets. Filter and page here when the register outgrows that
+-- Archived ones come last, so they never take the place of one in use
 create or replace function list_proposals(p_user uuid, p_role text) returns jsonb language sql stable as $$
   select coalesce(jsonb_agg(r order by r.updated_at desc), '[]') from (
     select p.id, p.owner_id, o.full_name as owner_name, p.client_name, p.company_name, p.salesperson_name, p.date_of_call, p.status,
-      p.created_at, p.updated_at, p.sent_at, p.last_error is not null as has_error
-    from proposals p join profiles o on o.user_id = p.owner_id where can_see(p, p_user, p_role) order by p.updated_at desc limit 1000
+      p.created_at, p.updated_at, p.sent_at, p.archived_at, p.last_error is not null as has_error
+    from proposals p join profiles o on o.user_id = p.owner_id where can_see(p, p_user, p_role)
+    order by p.archived_at is not null, p.updated_at desc limit 1000
   ) r
 $$;
 
@@ -137,10 +143,10 @@ $$;
 -- company name. Everyone who can open this proposal sees whose the others are, but gets an id only for those they may open.
 create or replace function get_proposal(p_id uuid, p_user uuid, p_role text) returns jsonb language sql stable as $$
   select to_jsonb(p) || jsonb_build_object(
-    'owner_name', o.full_name, 'owner_email', o.email, 'approved_by_name', a.full_name,
+    'owner_name', o.full_name, 'owner_email', o.email, 'owner_role', o.role, 'approved_by_name', a.full_name,
     'same_client', (
       select coalesce(jsonb_agg(s order by s.updated_at desc), '[]') from (
-        select case when can_see(x, p_user, p_role) then x.id end as id, xo.full_name as owner_name, x.company_name, x.status, x.updated_at
+        select case when can_see(x, p_user, p_role) then x.id end as id, xo.full_name as owner_name, x.company_name, x.status, x.archived_at, x.updated_at
         from proposals x join profiles xo on xo.user_id = x.owner_id
         where x.id <> p.id and ((p.client_email <> '' and x.client_email = p.client_email) or lower(x.company_name) = lower(p.company_name))
         order by x.updated_at desc limit 5
@@ -158,9 +164,10 @@ create or replace function get_proposal(p_id uuid, p_user uuid, p_role text) ret
   where p.id = p_id and can_see(p, p_user, p_role)
 $$;
 
--- The client's link opens once the proposal is approved, so it can also be sent by hand. Reopening it closes the link.
+-- The client's link opens once the proposal is approved, so it can also be sent by hand. Reopening the proposal closes it, and
+-- after sending it can be closed on its own.
 create or replace function proposal_by_token(p_token text) returns jsonb language sql stable as $$
-  select to_jsonb(p) from proposals p where p.share_token = p_token and p.status in ('approved', 'sending', 'sent')
+  select to_jsonb(p) from proposals p where p.share_token = p_token and p.status in ('approved', 'sending', 'sent') and p.link_closed_at is null
 $$;
 
 -- KLOG1 tells the API that it was the log that failed
@@ -182,7 +189,7 @@ declare
   found_one jsonb;
 begin
   if not p_set ? 'separate' then
-    select jsonb_build_object('id', case when can_see(x, p_actor, me.role) then x.id end, 'owner_name', o.full_name, 'company_name', x.company_name, 'status', x.status)
+    select jsonb_build_object('id', case when can_see(x, p_actor, me.role) then x.id end, 'owner_name', o.full_name, 'company_name', x.company_name, 'status', x.status, 'archived', x.archived_at is not null)
     into found_one
     from proposals x join profiles o on o.user_id = x.owner_id join profiles me on me.user_id = p_actor
     where x.id <> (p_set ->> 'id')::uuid and x.date_of_call = (p_set ->> 'date_of_call')::date

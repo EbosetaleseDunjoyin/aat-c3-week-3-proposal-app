@@ -17,12 +17,19 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api, downloadPdf, errorText } from '@/lib/api';
 import { dateTime, day, fieldDay } from '@/lib/format';
-import { type ProposalRow, STATUS, type Status } from '@/lib/types';
+import { type ProposalRow, type Stage, STATUS } from '@/lib/types';
 
-const STAGES = Object.keys(STATUS) as Status[];
+const STAGES = Object.keys(STATUS) as Stage[];
 const PER_PAGE = 10;
-const EVERYTHING = { status: '' as Status | '', search: '', client: '', owner: '', from: '', to: '' };
+const EVERYTHING = { status: '' as Stage | '', search: '', client: '', owner: '', from: '', to: '' };
 
+/** What an empty stage says when nothing else narrows the list. */
+const EMPTY: Partial<Record<Stage | '', string>> = {
+  '': 'Every proposal is archived.', pending_approval: 'Nothing is waiting for approval.', archived: 'Nothing is archived.',
+};
+
+/** Archived ones are only listed under Archived. */
+const isIn = (r: ProposalRow, stage: Stage | '') => (r.archived_at ? stage === 'archived' : !stage || r.status === stage);
 /** The same company typed with other capitals or a stray space is one client. */
 const clientOf = (r: ProposalRow) => r.company_name.trim().toLowerCase();
 /** With a time it is read as local, so it is the same day wherever the reader is. */
@@ -38,8 +45,9 @@ export default function Register() {
   const canWrite = me.permissions.includes('proposal.write');
   const [rows, setRows] = useState<ProposalRow[] | null>(null);
   const [error, setError] = useState('');
-  const [pdf, setPdf] = useState({ id: '', problem: '' }); // on its way, or what went wrong
-  const [page, setPage] = useState(1);
+  const [done, setDone] = useState('');
+  const [note, setNote] = useState({ id: '', problem: '' }); // on a row: its PDF is on its way, or what went wrong
+  const [wanted, setPage] = useState(1);
   const list = useRef<HTMLDivElement>(null);
   // Approvers come here to find what is waiting for them
   const [filters, setFilters] = useState<typeof EVERYTHING>({ ...EVERYTHING, status: me.role === 'approver' ? 'pending_approval' : '' });
@@ -55,10 +63,22 @@ export default function Register() {
   }, []);
 
   function savePdf(r: ProposalRow) {
-    setPdf({ id: r.id, problem: '' });
+    setNote({ id: r.id, problem: '' });
     // Unless another one was started since, which the message is about by then
-    const say = (id: string, problem = '') => setPdf((now) => (now.id === r.id ? { id, problem } : now));
+    const say = (id: string, problem = '') => setNote((now) => (now.id === r.id ? { id, problem } : now));
     downloadPdf(r).then(() => say(''), (e) => say(r.id, errorText(e)));
+  }
+  async function move(r: ProposalRow, to: 'archive' | 'restore') {
+    setDone('');
+    setNote({ id: '', problem: '' });
+    try {
+      const { archived_at, updated_at } = await api.post<ProposalRow>(`/proposals/${r.id}/${to}`);
+      setRows((all) => all!.map((x) => (x.id === r.id ? { ...x, archived_at, updated_at } : x)));
+      setDone(to === 'archive' ? `${r.company_name} is archived. You can find it under Archived.` : `${r.company_name} is restored.`);
+      list.current?.focus({ preventScroll: true }); // the row that had the focus is gone
+    } catch (e) {
+      setNote({ id: r.id, problem: errorText(e) });
+    }
   }
   function turn(to: number) {
     setPage(to);
@@ -66,6 +86,7 @@ export default function Register() {
   }
   /** What this person can do next with a proposal. */
   const next = (r: ProposalRow) => {
+    if (r.archived_at) return 'View';
     if (canWrite && (r.status === 'draft' || r.status === 'changes_requested')) return 'Edit';
     const canReview = me.permissions.includes('proposal.review') && (me.role === 'admin' || r.owner_id !== me.id);
     return canReview && r.status === 'pending_approval' ? 'Review' : 'View';
@@ -77,13 +98,14 @@ export default function Register() {
     `${r.company_name} ${r.client_name} ${r.salesperson_name}`.toLowerCase().includes(term)
     && (!client || clientOf(r) === client) && (!owner || r.owner_id === owner)
     && (!from || fieldDay(r.created_at) >= from) && (!to || fieldDay(r.created_at) <= to));
-  const shown = found?.filter((r) => !status || r.status === status);
+  const shown = found?.filter((r) => isIn(r, status));
+  const page = Math.min(wanted, Math.ceil((shown?.length || 1) / PER_PAGE)); // archiving can empty the last one
   const start = (page - 1) * PER_PAGE;
   const end = Math.min(start + PER_PAGE, shown?.length ?? 0);
   // shortcut: the API returns the 1000 newest proposals, so these count only those; count in the database when there are more
-  const count = (s: Status | '') => found?.filter((r) => !s || r.status === s).length;
+  const count = (s: Stage | '') => found?.filter((r) => isIn(r, s)).length;
 
-  const stage = (value: Status | '', label: string) => (
+  const stage = (value: Stage | '', label: string) => (
     <button
       key={value} type="button" aria-pressed={status === value} onClick={() => set({ status: value })}
       className="group grid content-start gap-1.5 border-b-3 border-b-transparent bg-card px-3 pt-3.5 pb-2.5 text-left outline-none last:odd:col-span-full sm:px-5 lg:min-w-max lg:flex-1 hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:border-b-primary aria-pressed:bg-accent"
@@ -110,6 +132,9 @@ export default function Register() {
         <h1>Proposals</h1>
         {canWrite && <Button asChild><Link href="/proposals/new"><Plus aria-hidden />New proposal</Link></Button>}
       </div>
+      <div role="status" className="empty:hidden">
+        {done && <p className="rounded-lg border border-primary/30 bg-accent px-3 py-2.5 text-sm text-accent-foreground">{done}</p>}
+      </div>
       <Problem>{error}</Problem>
 
       <Card className="py-0">
@@ -122,7 +147,7 @@ export default function Register() {
       </Card>
 
       {/* Below a laptop this box dissolves: the filters and each proposal are cards of their own */}
-      <Card ref={list} className="gap-0 py-0 max-lg:gap-3 max-lg:overflow-visible max-lg:bg-transparent max-lg:shadow-none max-lg:ring-0">
+      <Card ref={list} tabIndex={-1} className="outline-none gap-0 py-0 max-lg:gap-3 max-lg:overflow-visible max-lg:bg-transparent max-lg:shadow-none max-lg:ring-0">
         <div className="grid gap-4 p-3 max-lg:rounded-xl max-lg:border max-lg:bg-card max-lg:shadow-xs sm:p-4 lg:border-b lg:flex lg:items-end lg:gap-3">
           <div className="flex gap-2 lg:flex-1">
             <label className="relative flex-1">
@@ -164,7 +189,7 @@ export default function Register() {
                   <TableCell className="whitespace-normal wrap-anywhere max-lg:-order-2 max-lg:grow max-lg:basis-28">
                     <Link href={`/proposals/${r.id}`} className="font-medium text-primary underline-offset-4 hover:underline max-lg:text-base">{r.company_name}</Link>
                     <span className="block text-muted-foreground">{r.client_name}</span>
-                    {pdf.id === r.id && (pdf.problem ? <span role="alert" className="block text-destructive">{pdf.problem}</span> : <span role="status" className="block">Preparing the PDF…</span>)}
+                    {note.id === r.id && (note.problem ? <span role="alert" className="block text-destructive">{note.problem}</span> : <span role="status" className="block">Preparing the PDF…</span>)}
                   </TableCell>
                   <TableCell className={cn('whitespace-normal wrap-anywhere', HALF)}>
                     <Label>Salesperson</Label>
@@ -181,7 +206,10 @@ export default function Register() {
                   <TableCell className="text-right max-lg:-order-2 max-lg:-mt-1.5 max-lg:-mr-2 lg:py-0! lg:pr-1! xl:pr-2!">
                     <RowMenu name={r.company_name}>
                       <RowAction asChild><Link href={`/proposals/${r.id}`}>{next(r)}</Link></RowAction>
-                      <RowAction disabled={pdf.id === r.id && !pdf.problem} onSelect={() => savePdf(r)}>Download PDF</RowAction>
+                      <RowAction disabled={note.id === r.id && !note.problem} onSelect={() => savePdf(r)}>Download PDF</RowAction>
+                      {canWrite && r.status !== 'sending' && (
+                        <RowAction onSelect={() => move(r, r.archived_at ? 'restore' : 'archive')}>{r.archived_at ? 'Restore' : 'Archive'}</RowAction>
+                      )}
                     </RowMenu>
                   </TableCell>
                 </TableRow>
@@ -204,7 +232,7 @@ export default function Register() {
             <p className="max-w-sm text-base text-balance">
               {rows!.length === 0
                 ? canWrite ? 'No proposals yet. Start one with the notes from your last discovery call.' : 'No proposals have been submitted yet.'
-                : status === 'pending_approval' && !term && !on ? 'Nothing is waiting for approval.' : 'No proposals match this.'}
+                : (!term && !on && EMPTY[status]) || 'No proposals match this.'}
             </p>
             {(status || term || on > 0) && rows!.length > 0 && (
               <Button variant="outline" onClick={() => set(EVERYTHING)}>Show all proposals</Button>

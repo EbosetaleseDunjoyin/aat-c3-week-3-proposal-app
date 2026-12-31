@@ -27,8 +27,9 @@ t.writer.generate = async ({ intake }) => {
 };
 t.writer.read = async ({ name }) => {
   await pause(800);
-  // A file with "menu" in its name stands in for one that has nothing to do with a call
-  return name.includes('menu') ? { client_needs_summary: '', project_scope: '', goals_and_objectives: '', recommended_services: '', proposed_timeline: '', estimated_pricing: '' } : t.writer.found;
+  // A file with "freight" in its name stands in for one about another client, and "menu" for one that has nothing to do with a call
+  if (name.includes('freight')) return { ...t.writer.found, client_name: 'Chidi Eze', client_email: 'chidi@freight.example', company_name: 'Harbour Freight Ltd' };
+  return name.includes('menu') ? Object.fromEntries(Object.keys(t.writer.found).map((k) => [k, ''])) as typeof t.writer.found : t.writer.found;
 };
 t.writer.regenerate = async ({ content, section, instruction }) => {
   await pause(500);

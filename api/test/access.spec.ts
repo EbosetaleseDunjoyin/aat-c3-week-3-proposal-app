@@ -84,6 +84,18 @@ describe('limits on sign-in', () => {
     await t.pg.exec("update rate_limits set resets_at = now() - interval '1 second'");
     await login('sam@koya.example', 'preview').expect(200);
   });
+  it('does not let a stranger lock someone out, and still stops guesses from many addresses', async () => {
+    const express = t.app.getHttpAdapter().getInstance();
+    express.set('trust proxy', 1); // as on Vercel, where the address can be believed
+    try {
+      for (let i = 0; i < 11; i++) await login('sam@koya.example', 'guess', '10.0.0.1').expect(i < 10 ? 401 : 429);
+      await login('sam@koya.example', 'preview', '10.0.0.2').expect(200);
+      const guesses = await Promise.all(Array.from({ length: 120 }, (_, i) => login('sam@koya.example', 'guess', `10.0.1.${i}`)));
+      expect(guesses.filter((r) => r.status === 401)).toHaveLength(89); // 100, less the 11 above that got as far as the password
+    } finally {
+      express.set('trust proxy', false);
+    }
+  });
   it('stops one address trying many accounts, whatever address it claims to have', async () => {
     const results = await Promise.all(Array.from({ length: 35 }, (_, i) => login(`person${i}@koya.example`, 'guess', `10.0.0.${i}`)));
     expect(results.filter((r) => r.status === 401)).toHaveLength(30);
@@ -121,6 +133,49 @@ describe('proposal visibility (11)', () => {
   });
   it('does not let an approver create proposals', () => t.ava.post('/proposals', { client_name: 'A', company_name: 'B' }).expect(403));
   it('returns 400, not a crash, for an id that is not a UUID', () => t.sam.get('/proposals/abc').expect(400));
+});
+
+describe('passwords', () => {
+  beforeEach(() => t.pg.exec('delete from rate_limits'));
+  const signIn = (email: string, password: string) => t.http().post('/auth/login').send({ email, password });
+  const add = async (name: string) =>
+    (await t.ada.post('/users', { full_name: name, email: `${name}@koya.example`, role: 'salesperson', password: 'first-password' }).expect(201)).body;
+
+  it('lets someone change their own, and keeps them signed in', async () => {
+    const { id } = await add('kemi');
+    const { body } = await t.as(id).post('/me/password', { current: 'first-password', password: 'only-kemi-knows' }).expect(201);
+    expect(body).toEqual({ access_token: expect.any(String), refresh_token: expect.any(String), expires_in: expect.any(Number) });
+    await signIn('kemi@koya.example', 'first-password').expect(401);
+    await signIn('kemi@koya.example', 'only-kemi-knows').expect(200);
+  });
+  it('needs the current one, a long enough new one, and few guesses', async () => {
+    const { id } = await add('tola');
+    const change = (current: string, password: string) => t.as(id).post('/me/password', { current, password });
+    expect((await change('wrong', 'long-enough-1').expect(400)).body.message).toMatch(/current password is not right/);
+    expect((await change('first-password', 'short').expect(400)).body.message).toMatch(/at least 10/);
+    await change('first-password', 'first-password').expect(400);
+    for (let i = 0; i < 9; i++) await change('wrong', 'long-enough-1').expect(400);
+    await change('first-password', 'long-enough-1').expect(429);
+    await signIn('tola@koya.example', 'first-password').expect(200);
+    await t.http().post('/me/password').send({ current: 'first-password', password: 'long-enough-1' }).expect(401);
+  });
+  it('says so when it was changed but signing in again failed', async () => {
+    const { id } = await add('ife');
+    const again = vi.spyOn(t.identity, 'signIn');
+    again.mockImplementationOnce(async () => ({ access_token: 'a', refresh_token: 'b', expires_in: 1 })).mockRejectedValueOnce(new Error('down'));
+    expect((await t.as(id).post('/me/password', { current: 'first-password', password: 'long-enough-1' }).expect(503)).body.message).toMatch(/password is changed/);
+    again.mockRestore();
+    await signIn('ife@koya.example', 'long-enough-1').expect(200);
+  });
+  it('lets an admin set a new one for someone who forgot theirs, and nobody else', async () => {
+    const { id } = await add('bisi');
+    for (const who of [t.sam, t.ava]) await who.post(`/users/${id}/password`, { password: 'long-enough-1' }).expect(403);
+    await t.ada.post(`/users/${id}/password`, { password: 'short' }).expect(400);
+    await t.ada.post(`/users/${randomUUID()}/password`, { password: 'long-enough-1' }).expect(404);
+    expect((await t.ada.post(`/users/${t.ada.id}/password`, { password: 'long-enough-1' }).expect(400)).body.message).toMatch(/your own/); // that needs the current one
+    await t.ada.post(`/users/${id}/password`, { password: 'long-enough-1' }).expect(201);
+    await signIn('bisi@koya.example', 'long-enough-1').expect(200);
+  });
 });
 
 describe('users and roles', () => {

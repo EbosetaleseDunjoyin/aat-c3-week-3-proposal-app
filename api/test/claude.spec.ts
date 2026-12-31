@@ -67,6 +67,7 @@ it('regenerates one section with the instruction and the rest as context', async
 
 it('reads a file into the call details without the rules for writing a proposal', async () => {
   const found = {
+    client_name: 'Amara Obi', client_email: 'amara@lumen.example', company_name: 'Lumen Health', date_of_call: '2026-12-20',
     client_needs_summary: 'Slow onboarding', project_scope: 'A portal', goals_and_objectives: '',
     recommended_services: '', proposed_timeline: '', estimated_pricing: '',
   };

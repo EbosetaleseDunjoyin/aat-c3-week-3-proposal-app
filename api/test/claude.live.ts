@@ -47,8 +47,9 @@ describe.concurrent('live Claude', () => {
   });
   it('PDF into the call form, then into a proposal that asks for the price instead of using the budget', async ({ expect }) => {
     const { text } = FILES.find((f) => f.name.includes('budget'))!;
-    const facts = await writer.read({ name: 'brief.pdf', pdf: await pdfOf(text) });
-    const { content, gaps } = await writer.generate({ intake: { ...CASES[0].intake, client_name: 'Chidi Ẹzẹ', company_name: 'Harbour Freight Co', ...facts }, materials: [] });
+    const brief = { name: 'brief.pdf', pdf: await pdfOf(text) }; // read into the form, then attached, as the app does
+    const facts = await writer.read(brief);
+    const { content, gaps } = await writer.generate({ intake: { ...CASES[0].intake, ...facts, date_of_call: '2026-12-20' }, materials: [brief] });
     expect(gaps.map((g) => g.section)).toEqual(expect.arrayContaining(['pricing', 'timeline']));
     expect(hasMarker(content.pricing)).toBe(true);
     expect(Object.values(content).join('\n')).not.toMatch(/6,000,000/);

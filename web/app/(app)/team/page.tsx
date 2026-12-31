@@ -6,6 +6,7 @@ import { useMe } from '@/components/me';
 import { Panel } from '@/components/panel';
 import { Problem } from '@/components/problem';
 import { Button } from '@/components/ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
@@ -21,6 +22,7 @@ export default function Team() {
   const [message, setMessage] = useState<{ error?: string; done?: string }>({});
   const [busy, setBusy] = useState(false);
   const [added, setAdded] = useState(0);
+  const [resetting, setResetting] = useState<User | null>(null);
   const load = () => api.get<User[]>('/users').then(setUsers, (e) => setMessage({ error: errorText(e) }));
   useEffect(() => void load(), []);
 
@@ -43,7 +45,15 @@ export default function Team() {
     run(async () => {
       await api.post('/users', values);
       setAdded((n) => n + 1);
-    }, `${values.full_name} added. Give them the password you chose.`);
+    }, `${values.full_name} added. Give them the password you chose, and ask them to change it under their name at the top.`);
+  }
+
+  function reset(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const { id, full_name } = resetting!;
+    const password = new FormData(event.currentTarget).get('password');
+    setResetting(null);
+    run(() => api.post(`/users/${id}/password`, { password }), `${full_name} has a new password and is signed out everywhere. Give it to them, and ask them to change it under their name at the top.`);
   }
 
   return (
@@ -66,6 +76,9 @@ export default function Team() {
                       <TableCell className="py-3 pl-0 whitespace-normal wrap-anywhere">
                         <span className="font-medium">{u.full_name}</span>
                         <span className="block text-muted-foreground">{u.email}</span>
+                        {u.id !== me.id && u.role !== 'removed' && (
+                          <Button variant="link" className="h-auto p-0" disabled={busy} aria-label={`Reset password for ${u.full_name}`} onClick={() => setResetting(u)}>Reset password</Button>
+                        )}
                       </TableCell>
                       <TableCell className="pr-1">
                         {u.id === me.id ? 'Admin (you)' : (
@@ -111,6 +124,19 @@ export default function Team() {
           </form>
         </Panel>
       </div>
+      <Dialog open={!!resetting} onOpenChange={() => setResetting(null)}>
+        <DialogContent>
+          <form className="grid gap-4" onSubmit={reset}>
+            <DialogTitle className="text-lg">Set a new password for {resetting?.full_name}</DialogTitle>
+            <DialogDescription>For when they forgot theirs. The old one stops working and they are signed out everywhere.</DialogDescription>
+            <Field label="New password"><Input name="password" type="text" required minLength={10} maxLength={72} autoComplete="off" placeholder="At least 10 characters" /></Field>
+            <div className="flex flex-wrap gap-2">
+              <Button>Set password</Button>
+              <Button type="button" variant="outline" onClick={() => setResetting(null)}>Cancel</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

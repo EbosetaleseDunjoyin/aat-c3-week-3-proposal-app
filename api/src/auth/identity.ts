@@ -1,4 +1,4 @@
-import { ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import type { AuthError, Session as SupabaseSession } from '@supabase/supabase-js';
 import { StepError } from '../errors.js';
 import { supabase } from '../supabase.js';
@@ -20,6 +20,8 @@ export abstract class Identity {
   /** The user's id, or null when the token is not valid. */
   abstract verify(token: string): Promise<string | null>;
   abstract create(email: string, password: string): Promise<string>;
+  /** Ends every session that the person has. */
+  abstract setPassword(id: string, password: string): Promise<void>;
   abstract remove(id: string): Promise<void>;
 }
 
@@ -54,6 +56,12 @@ export class SupabaseIdentity extends Identity {
     if (!error) return data.user.id;
     if (error.status === 422) throw new ConflictException(error.message);
     throw new StepError('sign-in', `Could not create the account: ${error.message}`, 502, { cause: error });
+  }
+
+  async setPassword(id: string, password: string) {
+    const { error } = await this.auth.admin.updateUserById(id, { password });
+    if (error?.status === 422) throw new BadRequestException(error.message); // the project's own password rules
+    if (error) throw unreachable(error);
   }
 
   async remove(id: string) {

@@ -68,6 +68,23 @@ export function NextStep({ proposal: p, unsaved, onChange, reload, onGo }: Props
 
   const clientLink = <a className="font-medium text-primary underline underline-offset-4" href={`/p/${p.share_token}`} target="_blank" rel="noreferrer">See what the client sees</a>;
 
+  /** Once it is sent. Before that, reopening the proposal closes the link. */
+  const linkStatus = p.link_closed_at
+    ? <p>The client’s link is closed, so nobody can open it.</p>
+    : <p>Anyone who has the client’s link can open it. {clientLink}</p>;
+  const linkButton = canWrite && p.status === 'sent' && (p.link_closed_at
+    ? button('link', 'Open the client’s link again', 'open-link')
+    : button('link', 'Close the client’s link', 'close-link'));
+
+  if (p.archived_at) return (
+    <Panel id="next" title="Archived" className="max-lg:-order-1">
+      <p>This proposal is off the list and locked. Nothing is lost{canWrite && ', and restoring it brings it back as it was'}.</p>
+      {p.approved_at && linkStatus}
+      {canWrite && <div className={ACTIONS}>{button('restore', 'Restore', 'restore', undefined, true)}{linkButton}</div>}
+      <Problem>{error}</Problem>
+    </Panel>
+  );
+
   return (
     <Panel id="next" title={p.status === 'sent' ? 'Delivered' : 'Next step'} className="max-lg:-order-1">
       {p.status !== 'sent' && p.same_client.length > 0 && (
@@ -78,7 +95,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload, onGo }: Props
               const what = `${s.company_name}, by ${s.owner_name}`;
               return (
                 <li key={s.id ?? s.owner_name + s.updated_at}>
-                  {s.id ? <Link className="font-medium text-primary underline underline-offset-4" href={`/proposals/${s.id}`}>{what}</Link> : what} ({STATUS[s.status].toLowerCase()}, {dateTime(s.updated_at)})
+                  {s.id ? <Link className="font-medium text-primary underline underline-offset-4" href={`/proposals/${s.id}`}>{what}</Link> : what} ({STATUS[s.status].toLowerCase()}{s.archived_at && ', archived'}, {dateTime(s.updated_at)})
                 </li>
               );
             })}
@@ -158,10 +175,11 @@ export function NextStep({ proposal: p, unsaved, onChange, reload, onGo }: Props
       )}
 
       {p.status === 'sent' && (
-        <p>
-          Sent to {p.client_email} on {dateTime(p.sent_at!)}, approved by {p.approved_by_name}.{' '}
-          {clientLink}
-        </p>
+        <>
+          <p>Sent to {p.client_email} on {dateTime(p.sent_at!)}, approved by {p.approved_by_name}.</p>
+          {linkStatus}
+          {linkButton && <div className={ACTIONS}>{linkButton}</div>}
+        </>
       )}
       <Problem>{error}</Problem>
 
@@ -170,7 +188,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload, onGo }: Props
           <DialogTitle className="text-lg">Send this to the client?</DialogTitle>
           <DialogDescription>This cannot be undone once the email leaves.</DialogDescription>
           <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 [&>dd]:font-medium [&>dd]:wrap-anywhere [&>dt]:text-muted-foreground">
-            <dt>To</dt><dd>{p.email.to}</dd><dt>Subject</dt><dd>{p.email.subject}</dd>
+            <dt>To</dt><dd>{p.email.to}</dd><dt>Replies to</dt><dd>{p.email.replyTo}</dd><dt>Subject</dt><dd>{p.email.subject}</dd>
           </dl>
           {/* Scrolls on its own, so the recipient and the buttons are always in view together */}
           <pre tabIndex={0} aria-label="Email text" className="max-h-[34dvh] overflow-auto rounded-lg border bg-muted p-4 font-sans whitespace-pre-wrap wrap-anywhere">{p.email.text}</pre>

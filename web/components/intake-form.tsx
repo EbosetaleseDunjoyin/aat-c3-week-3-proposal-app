@@ -11,6 +11,13 @@ import { Button } from './ui/button';
 import { Input } from './ui/input';
 import { Textarea } from './ui/textarea';
 
+/** What a file can fill here. The salesperson is not one of them: that is whoever fills in the form. */
+const CLIENT: { name: keyof Intake; label: string; type?: string }[] = [
+  { name: 'client_name', label: 'Client name' },
+  { name: 'company_name', label: 'Company' },
+  { name: 'client_email', label: 'Client email', type: 'email' },
+  { name: 'date_of_call', label: 'Date of call', type: 'date' },
+];
 const LONG: { id: string; title: string; fields: { name: keyof Intake; label: string; hint: string; rows: number }[] }[] = [
   {
     id: 'needs', title: 'What they told you',
@@ -30,15 +37,24 @@ const LONG: { id: string; title: string; fields: { name: keyof Intake; label: st
   },
 ];
 
-const FIELDS = LONG.flatMap((panel) => panel.fields);
+const FIELDS = [...CLIENT, ...LONG.flatMap((panel) => panel.fields)];
+
+/** Capitals, spaces and an added "Ltd" do not make it another client. */
+function sameName(one: string, other: string) {
+  const [a, b] = [one, other].map((name) => name.toLowerCase().replace(/[^\p{L}\p{N}]/gu, ''));
+  return a.includes(b) || b.includes(a);
+}
 
 interface Props {
   initial?: Partial<Intake>;
   action: string;
   disabled?: boolean;
   onEdit?: () => void;
-  /** separate: the person was told that this client and call date have a proposal, and wants another. */
-  onSave: (values: Record<string, string>, separate: boolean) => Promise<unknown>;
+  /**
+   * separate: the person was told that this client and call date have a proposal, and wants another.
+   * files: what the boxes were filled in from, to attach once the rest is saved.
+   */
+  onSave: (values: Record<string, string>, separate: boolean, files: File[]) => Promise<unknown>;
 }
 
 export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: Props) {
@@ -49,29 +65,39 @@ export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: P
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState('');
   const [result, setResult] = useState<string[]>([]);
+  const [files, setFiles] = useState<File[]>([]);
 
-  /** Fills only the empty boxes, so nothing a person typed is lost. */
+  /** Fills only the empty boxes, so nothing a person typed is lost. A file about another client is only used to start again. */
   async function fillFrom(file: File) {
     setReading(true);
     setFileError('');
     setResult([]);
     try {
       const found = await api.upload<Partial<Record<keyof Intake, string>>>('/proposals/read-file', file);
+      const box = (name: string) => form.current?.elements.namedItem(name) as HTMLInputElement | HTMLTextAreaElement | null;
+      if (!box('client_name')) return; // the person left the page
+      if (!FIELDS.some(({ name }) => found[name])) return setFileError(`Nothing about the client, their needs or our offer was found in ${file.name}.`);
+      // The company says whose file it is. Without one, the person does
+      const who = (['company_name', 'client_name'] as const).find((name) => found[name] && box(name)!.value.trim());
+      const other = !!who && !sameName(found[who]!, box(who)!.value);
+      if (other) {
+        const question = `${file.name} is about ${found[who]}, but this form is for ${box(who)!.value.trim()}.\n\nStart again with this file? Everything in the form is replaced.`;
+        if (!confirm(question)) return setFileError(`${file.name} was not used, because it is about ${found[who]}.`);
+        for (const { name } of FIELDS) box(name)!.value = '';
+      }
       const labels = { filled: [] as string[], kept: [] as string[], missing: [] as string[] };
       for (const { name, label } of FIELDS) {
-        const box = form.current?.elements.namedItem(name) as HTMLTextAreaElement | null;
-        if (!box) return; // the person left the page
         if (!found[name]) labels.missing.push(label);
-        else if (box.value.trim()) labels.kept.push(label);
+        else if (box(name)!.value.trim()) labels.kept.push(label);
         else {
-          box.value = found[name];
+          box(name)!.value = found[name];
           labels.filled.push(label);
         }
       }
-      if (labels.missing.length === FIELDS.length) return setFileError(`Nothing about the client’s needs or our offer was found in ${file.name}.`);
-      if (labels.filled.length) onEdit?.();
+      onEdit?.();
+      setFiles((list) => [...(other ? [] : list.filter((f) => f.name !== file.name)), file]);
       setResult([
-        labels.filled.length ? `Filled in from ${file.name}: ${labels.filled.join(', ')}. Check them before you save, above all the price and timeline.` : '',
+        labels.filled.length ? `Filled in from ${file.name}: ${labels.filled.join(', ')}. Check them before you save, above all the client email, price and timeline.` : '',
         labels.kept.length ? `Kept what you wrote in: ${labels.kept.join(', ')}.` : '',
         labels.missing.length ? `Not in the file: ${labels.missing.join(', ')}.` : '',
       ].filter(Boolean));
@@ -87,7 +113,7 @@ export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: P
     setBusy(true);
     setError(null);
     try {
-      await onSave(values, separate);
+      await onSave(values, separate, files);
     } catch (e) {
       setError(e);
     } finally {
@@ -96,34 +122,34 @@ export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: P
   }
 
   const short = (name: keyof Intake, label: string, props: React.ComponentProps<'input'> = {}) => (
-    <Field label={label}><Input name={name} defaultValue={initial[name] ?? ''} maxLength={200} {...props} /></Field>
+    <Field key={name} label={label}><Input name={name} defaultValue={initial[name] ?? ''} maxLength={200} {...props} /></Field>
   );
 
   return (
     <form ref={form} onSubmit={(e) => { e.preventDefault(); save(); }} onInput={(e) => (e.target as HTMLInputElement).type !== 'file' && onEdit?.()}>
       <fieldset disabled={disabled || busy} className="grid min-w-0 gap-5">
-        <Panel id="client" title="Client and call" description={disabled ? undefined : 'Fields marked * are needed to save. The rest can wait.'}>
-          <div className="grid gap-4 sm:grid-cols-2">
-            {short('client_name', 'Client name', { required: !disabled, autoComplete: 'off' })}
-            {short('company_name', 'Company', { required: !disabled, autoComplete: 'off' })}
-            {short('client_email', 'Client email', { type: 'email', required: !disabled, autoComplete: 'off' })}
-            {short('date_of_call', 'Date of call', { type: 'date', required: !disabled })}
-            {short('salesperson_name', 'Salesperson', { required: !disabled })}
-          </div>
-        </Panel>
         {!disabled && (
           <Panel
             id="from-file" title="Fill in from a file"
-            description="Call notes, a transcript or a brief for this client. Claude reads it and fills in the empty boxes below for you to check. PDF, TXT or MD, up to 4 MB. The file itself is not kept."
+            description="Call notes, a transcript or a brief for this client. Claude reads it and fills in the empty boxes below for you to check. What it does not say stays blank for you to type. The file is attached to the proposal when you save. PDF, TXT or MD, up to 4 MB."
           >
             <div>
               <FileButton busy={reading} onFile={fillFrom}>{reading ? 'Reading…' : 'Choose a file'}</FileButton>
               {/* Always on the page, so screen readers announce what appears in it */}
-              <div role="status" className="grid gap-1 text-sm not-empty:mt-4">{result.map((line) => <p key={line}>{line}</p>)}</div>
+              <div role="status" className="grid gap-1 text-sm not-empty:mt-4">
+                {result.map((line) => <p key={line}>{line}</p>)}
+                {files.length > 0 && <p>Attached when you save: {files.map((f) => f.name).join(', ')}</p>}
+              </div>
             </div>
             <Problem>{fileError}</Problem>
           </Panel>
         )}
+        <Panel id="client" title="Client and call" description={disabled ? undefined : 'Fields marked * are needed to save. The rest can wait.'}>
+          <div className="grid gap-4 sm:grid-cols-2">
+            {CLIENT.map(({ name, label, type }) => short(name, label, { type, required: !disabled, autoComplete: 'off' }))}
+            {short('salesperson_name', 'Salesperson', { required: !disabled })}
+          </div>
+        </Panel>
         {LONG.map(({ id, title, fields }) => (
           <Panel key={id} id={id} title={title}>
             {fields.map(({ name, label, hint, rows }) => (

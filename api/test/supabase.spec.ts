@@ -60,6 +60,16 @@ describe('sign-in through Supabase', () => {
       await expect(identity.signIn('sam@koya.example', 'pw')).rejects.toMatchObject({ step: 'sign-in', status: 503 });
     }
   });
+  it('sets a password for one person, and passes on why one is refused', async () => {
+    const id = '00000000-0000-4000-8000-000000000001';
+    answer = () => [200, { ...session(id).user }];
+    await new SupabaseIdentity().setPassword(id, 'long-enough-1');
+    expect(seen[0]).toMatchObject({ url: `/auth/v1/admin/users/${id}`, headers: { apikey: 'sb_secret_test' }, body: { password: 'long-enough-1' } });
+    answer = () => [422, { code: 422, error_code: 'weak_password', msg: 'Password is too easy to guess' }];
+    await expect(new SupabaseIdentity().setPassword(id, 'password123')).rejects.toMatchObject({ status: 400, message: 'Password is too easy to guess' });
+    answer = () => [500, { code: 500, msg: 'no' }];
+    await expect(new SupabaseIdentity().setPassword(id, 'long-enough-1')).rejects.toMatchObject({ status: 503 });
+  });
   it('signs out only the session that asked', async () => {
     answer = () => [204];
     await new SupabaseIdentity().signOut('access-sam');
