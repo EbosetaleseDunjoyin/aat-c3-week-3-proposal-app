@@ -14,7 +14,7 @@ import { Section } from '@/components/section';
 import { Sheet } from '@/components/sheet';
 import { StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
-import { api, errorText } from '@/lib/api';
+import { api, downloadPdf, errorText } from '@/lib/api';
 import { type Intake, type Proposal, SECTION_KEYS, type SectionKey } from '@/lib/types';
 
 const DETAILS = 'Call details';
@@ -102,17 +102,6 @@ export default function Workspace() {
     }
   }
 
-  async function downloadPdf() {
-    setError('');
-    try {
-      const url = URL.createObjectURL(await api.file(`/proposals/${id}/pdf`));
-      Object.assign(document.createElement('a'), { href: url, download: `${p!.company_name} proposal.pdf` }).click();
-      setTimeout(() => URL.revokeObjectURL(url), 10_000);
-    } catch (e) {
-      setError(errorText(e));
-    }
-  }
-
   return (
     <div className="mx-auto grid max-w-7xl gap-6 px-4 pt-4 pb-20 *:min-w-0 sm:px-8 sm:pt-6">
       <div className="grid gap-2">
@@ -126,7 +115,7 @@ export default function Workspace() {
                 {showDetails ? 'Back to the proposal' : 'Call details'}
               </Button>
             )}
-            {p.content && <Button variant="outline" onClick={downloadPdf}>Download PDF</Button>}
+            {p.content && <Button variant="outline" onClick={() => { setError(''); downloadPdf(p).catch((e) => setError(errorText(e))); }}>Download PDF</Button>}
             {editable && (
               <Button variant={p.content ? 'outline' : 'default'} disabled={writing || unsaved.length > 0} onClick={write}>
                 {writing ? 'Writing…' : p.content ? 'Write it again' : 'Write the proposal'}

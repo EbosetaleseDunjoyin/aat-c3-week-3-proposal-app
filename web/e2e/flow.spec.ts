@@ -173,6 +173,9 @@ test('an admin approves their own, and a failed email is clear and recoverable',
   await shot(ada, '9-phone');
   await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
   await expect(ada.getByText('Delivery problem')).toBeVisible();
+  await ada.getByRole('button', { name: 'Actions for Brightside Schools' }).click();
+  await expect(ada.getByRole('menuitem')).toHaveText(['View', 'Download PDF']); // approved, so not to be edited
+  await ada.keyboard.press('Escape');
   await shot(ada, '10-phone-register');
   await ada.setViewportSize({ width: 1280, height: 720 });
   await shot(ada, '11-register');
@@ -422,7 +425,6 @@ test('the list shows each stage with its count, and searching narrows both', asy
   await stage('Draft').click();
   await expect(stage('Draft')).toHaveAttribute('aria-pressed', 'true');
   await expect(link).toBeVisible();
-  await expect(stage('Draft')).toHaveText(`${await ada.locator('tbody tr').count()}Draft`);
   await stage('Sent').click();
   await expect(link).toHaveCount(0);
 
@@ -678,9 +680,9 @@ test('every screen fits a small phone', async ({ browser }) => {
 });
 
 test('the list is filtered by client, by who created it and by date', async ({ browser }) => {
-  const row = (id: number, company_name: string, owner_name: string, created_at: string, date_of_call: string | null) => ({
+  const row = (id: number, company_name: string, owner_name: string, created_at: string, date_of_call: string | null, status = 'draft') => ({
     id: `00000000-0000-4000-8000-00000000000${id}`, company_name, client_name: 'Amara Obi', salesperson_name: 'Sam',
-    owner_id: owner_name, owner_name, status: 'draft', has_error: false, created_at, date_of_call, updated_at: '2026-12-28T09:00:00Z',
+    owner_id: owner_name, owner_name, status, has_error: false, created_at, date_of_call, updated_at: '2026-12-28T09:00:00Z',
   });
   const page = await (await browser.newContext({ timezoneId: 'America/New_York' })).newPage();
   await page.route('**/proposals', (route) => route.fulfill({
@@ -688,7 +690,7 @@ test('the list is filtered by client, by who created it and by date', async ({ b
     json: [
       row(1, 'Lumen Health', 'Sam', '2026-12-22T03:30:00Z', '2026-12-18'), // still the 21st in New York
       row(2, 'lumen health ', 'Sue', '2026-12-10T09:00:00Z', '2026-12-09'), // the same client, typed differently
-      row(3, 'Ọ̀ṣun Foods', 'Sue', '2026-11-02T09:00:00Z', null), // an older draft
+      row(3, 'Ọ̀ṣun Foods', 'Sue', '2026-11-02T09:00:00Z', null, 'pending_approval'),
     ],
   }));
   // The page's data is asked for while the app finds out who this is. If it waited for that, this would never answer
@@ -706,7 +708,37 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await expect(rows.nth(1)).toContainText('Created by Sue'); // Sam is only the name on the document
   await expect(page.getByRole('columnheader', { name: 'Date of call' })).toBeVisible();
   await expect(rows.nth(0).getByRole('cell', { name: '18 Dec 2026', exact: true })).toBeVisible(); // the day of the call, wherever the reader is
-  await expect(rows.nth(2).getByRole('cell', { name: '–', exact: true })).toBeVisible();
+  await expect(rows.nth(2).getByRole('cell', { name: '–', exact: true })).toBeVisible(); // an older one
+
+  await expect(page.getByRole('navigation', { name: 'Pages' })).toHaveCount(0); // they fit on one
+
+  // What can be done with each depends on its stage and on who is looking
+  const actions = (n: number) => rows.nth(n).getByRole('button', { name: /^Actions for/ });
+  await actions(0).click();
+  await expect(page.getByRole('menuitem')).toHaveText(['Edit', 'Download PDF']);
+  await expect(page.getByRole('menuitem', { name: 'Edit' })).toHaveAttribute('href', '/proposals/00000000-0000-4000-8000-000000000001');
+  await shot(page, '23-actions');
+  await page.keyboard.press('Escape');
+  await actions(2).click();
+  await expect(page.getByRole('menuitem', { name: 'Review' })).toHaveAttribute('href', '/proposals/00000000-0000-4000-8000-000000000003');
+  let answer = () => {};
+  let reply: object = { status: 409, json: { message: 'Generate the proposal first.' } };
+  await page.route('**/proposals/*/pdf', async (route) => {
+    await new Promise<void>((go) => (answer = go));
+    await route.fulfill({ headers: { 'Access-Control-Allow-Origin': '*' }, ...reply });
+  });
+  await page.getByRole('menuitem', { name: 'Download PDF' }).click();
+  await expect(rows.nth(2).getByText('Preparing the PDF…')).toBeVisible();
+  answer();
+  await expect(rows.nth(2).getByRole('alert')).toHaveText('Generate the proposal first.'); // where they are looking, not at the top of the page
+  reply = { contentType: 'application/pdf', body: '%PDF-1.7' };
+  await actions(2).click();
+  await page.getByRole('menuitem', { name: 'Download PDF' }).click();
+  await expect(rows.nth(2).getByText('Preparing the PDF…')).toBeVisible();
+  const [file] = await Promise.all([page.waitForEvent('download'), answer()]);
+  expect(file.suggestedFilename()).toBe('Ọ̀ṣun Foods proposal.pdf');
+  await expect(rows.nth(2).getByRole('alert')).toHaveCount(0);
+  await expect(rows.nth(2).getByText('Preparing the PDF…')).toHaveCount(0);
 
   await page.getByLabel('Client', { exact: true }).click();
   await expect(page.getByRole('option')).toHaveCount(3); // all clients, Ọ̀ṣun Foods and one Lumen Health
@@ -753,12 +785,29 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await shot(page, '15-filters-1024');
   await page.getByRole('button', { name: 'Clear filters' }).click();
 
+  // On a tablet the cards go side by side
+  await page.setViewportSize({ width: 768, height: 1024 });
+  const [one, two] = [(await rows.nth(0).boundingBox())!, (await rows.nth(1).boundingBox())!];
+  expect(two.y).toBe(one.y);
+  expect(two.x).toBeGreaterThan(one.x + one.width);
+  await fits(page);
+  await shot(page, '15-list-tablet');
+
   // On a phone every stage is in view without scrolling sideways, and the filters stay folded until asked for
   await page.setViewportSize({ width: 360, height: 740 });
   for (const button of await page.getByRole('group', { name: 'Stage' }).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 });
   await expect(page.getByLabel('Created from')).toBeHidden();
-  await expect(rows.nth(0).getByText('Call on 18 Dec 2026')).toBeVisible();
-  await expect(rows.nth(2).getByText('Call on')).toHaveCount(0);
+  // Each proposal is a card of its own, with everything the table shows
+  await expect(page.getByRole('columnheader')).toHaveCount(0);
+  for (const label of ['Salesperson', 'Date of call', 'Created', 'Last change']) await expect(rows.nth(0).getByText(label, { exact: true })).toBeVisible();
+  for (const value of ['18 Dec 2026', '21 Dec 2026']) await expect(rows.nth(0).getByText(value)).toBeVisible();
+  const card = async (n: number) => (await rows.nth(n).boundingBox())!;
+  expect((await card(1)).y).toBeGreaterThan((await card(0)).y + (await card(0)).height + 8);
+  expect((await actions(0).boundingBox())!.height).toBeGreaterThanOrEqual(40); // easy to hit with a thumb
+  await actions(0).click();
+  await expect(page.getByRole('menuitem', { name: 'Download PDF' })).toBeInViewport({ ratio: 1 });
+  await shot(page, '23-actions-phone');
+  await page.keyboard.press('Escape');
   await fits(page);
   await shot(page, '15-list-phone');
   await page.getByRole('button', { name: 'Filters' }).click();
@@ -772,4 +821,30 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await expect(page.getByRole('button', { name: 'Filters, 1 on' })).toBeVisible();
   await fits(page);
   await shot(page, '15-filters-phone');
+
+  // Ten to a page. A new filter starts again at the first one
+  await page.unroute('**/proposals');
+  await page.route('**/proposals', (route) => route.fulfill({
+    headers: { 'Access-Control-Allow-Origin': '*' },
+    json: Array.from({ length: 23 }, (_, n) => ({ ...row(1, `Client ${n + 1}.`, 'Sam', '2026-12-20T09:00:00Z', '2026-12-18'), id: `00000000-0000-4000-8000-0000000001${10 + n}` })),
+  }));
+  await page.reload();
+  const pages = page.getByRole('navigation', { name: 'Pages' });
+  await expect(rows).toHaveCount(10);
+  await expect(pages).toContainText('1–10 of 23');
+  await expect(pages.getByRole('button', { name: 'Previous' })).toBeDisabled();
+  await pages.getByRole('button', { name: 'Next' }).click();
+  await expect(pages).toContainText('11–20 of 23');
+  await expect(rows.nth(0)).toContainText('Client 11.');
+  await expect(rows.nth(0).getByRole('link')).toBeInViewport({ ratio: 1 }); // back at the top of the list
+  await fits(page);
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await pages.getByRole('button', { name: 'Next' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(pages).toContainText('21–23 of 23');
+  await expect(pages.getByRole('button', { name: 'Next' })).toBeDisabled();
+  await page.getByLabel('Search').fill('client 1');
+  await expect(rows).toHaveCount(10);
+  await expect(pages).toContainText('1–10 of 11');
+  await shot(page, '24-pages');
 });

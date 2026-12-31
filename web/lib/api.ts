@@ -128,6 +128,13 @@ export const api = {
   },
 };
 
+/** Saves a proposal's PDF on this computer. */
+export async function downloadPdf(p: { id: string; company_name: string }) {
+  const url = URL.createObjectURL(await api.file(`/proposals/${p.id}/pdf`));
+  Object.assign(document.createElement('a'), { href: url, download: `${p.company_name.trim()} proposal.pdf` }).click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+
 export const errorText = (error: unknown) => {
   if (!(error instanceof Error)) return 'Something went wrong. Try again.';
   const reference = error instanceof ApiError && error.reference && !error.message.includes(error.reference) ? ` Reference: ${error.reference}` : '';

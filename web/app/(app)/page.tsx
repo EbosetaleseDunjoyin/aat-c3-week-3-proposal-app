@@ -2,11 +2,12 @@
 import { cn } from 'cn';
 import { FileText, ListFilter, Plus, Search } from 'lucide-react';
 import Link from 'next/link';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Field } from '@/components/field';
 import { LoadingRows } from '@/components/loading';
 import { useMe } from '@/components/me';
 import { Problem } from '@/components/problem';
+import { RowAction, RowMenu } from '@/components/row-menu';
 import { SearchSelect } from '@/components/search-select';
 import { DOT, StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
@@ -14,17 +15,21 @@ import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
-import { api, errorText } from '@/lib/api';
+import { api, downloadPdf, errorText } from '@/lib/api';
 import { dateTime, day, fieldDay } from '@/lib/format';
 import { type ProposalRow, STATUS, type Status } from '@/lib/types';
 
 const STAGES = Object.keys(STATUS) as Status[];
+const PER_PAGE = 10;
 const EVERYTHING = { status: '' as Status | '', search: '', client: '', owner: '', from: '', to: '' };
 
 /** The same company typed with other capitals or a stray space is one client. */
 const clientOf = (r: ProposalRow) => r.company_name.trim().toLowerCase();
 /** With a time it is read as local, so it is the same day wherever the reader is. */
 const callDay = (r: ProposalRow) => r.date_of_call && day(`${r.date_of_call}T00:00`);
+/** Names a value on a card. In the table the heading does. */
+const Label = ({ children }: { children: string }) => <span className="block text-xs text-muted-foreground lg:hidden">{children}</span>;
+const HALF = 'max-lg:basis-[calc(50%-0.5rem)]'; // two to a line on a card
 /** Each value once, by name. */
 const choices = (list: [value: string, name: string][] = []) => [...new Map(list)].sort(([, a], [, b]) => a.localeCompare(b));
 
@@ -33,15 +38,38 @@ export default function Register() {
   const canWrite = me.permissions.includes('proposal.write');
   const [rows, setRows] = useState<ProposalRow[] | null>(null);
   const [error, setError] = useState('');
+  const [pdf, setPdf] = useState({ id: '', problem: '' }); // on its way, or what went wrong
+  const [page, setPage] = useState(1);
+  const list = useRef<HTMLDivElement>(null);
   // Approvers come here to find what is waiting for them
   const [filters, setFilters] = useState<typeof EVERYTHING>({ ...EVERYTHING, status: me.role === 'approver' ? 'pending_approval' : '' });
   const [open, setOpen] = useState(false); // only matters on small screens, where the filters are folded away
   const { status, search, client, owner, from, to } = filters;
-  const set = (change: Partial<typeof EVERYTHING>) => setFilters((f) => ({ ...f, ...change }));
+  const set = (change: Partial<typeof EVERYTHING>) => {
+    setFilters((f) => ({ ...f, ...change }));
+    setPage(1);
+  };
 
   useEffect(() => {
     api.get<ProposalRow[]>('/proposals').then(setRows, (e) => setError(errorText(e)));
   }, []);
+
+  function savePdf(r: ProposalRow) {
+    setPdf({ id: r.id, problem: '' });
+    // Unless another one was started since, which the message is about by then
+    const say = (id: string, problem = '') => setPdf((now) => (now.id === r.id ? { id, problem } : now));
+    downloadPdf(r).then(() => say(''), (e) => say(r.id, errorText(e)));
+  }
+  function turn(to: number) {
+    setPage(to);
+    list.current!.scrollIntoView(); // the buttons are below the list, and the new rows start above it
+  }
+  /** What this person can do next with a proposal. */
+  const next = (r: ProposalRow) => {
+    if (canWrite && (r.status === 'draft' || r.status === 'changes_requested')) return 'Edit';
+    const canReview = me.permissions.includes('proposal.review') && (me.role === 'admin' || r.owner_id !== me.id);
+    return canReview && r.status === 'pending_approval' ? 'Review' : 'View';
+  };
 
   const term = search.trim().toLowerCase();
   const on = [client, owner, from, to].filter(Boolean).length;
@@ -50,6 +78,8 @@ export default function Register() {
     && (!client || clientOf(r) === client) && (!owner || r.owner_id === owner)
     && (!from || fieldDay(r.created_at) >= from) && (!to || fieldDay(r.created_at) <= to));
   const shown = found?.filter((r) => !status || r.status === status);
+  const start = (page - 1) * PER_PAGE;
+  const end = Math.min(start + PER_PAGE, shown?.length ?? 0);
   // shortcut: the API returns the 1000 newest proposals, so these count only those; count in the database when there are more
   const count = (s: Status | '') => found?.filter((r) => !s || r.status === s).length;
 
@@ -91,8 +121,9 @@ export default function Register() {
         </div>
       </Card>
 
-      <Card className="gap-0 py-0">
-        <div className="grid gap-4 border-b p-3 sm:p-4 lg:flex lg:items-end lg:gap-3">
+      {/* Below a laptop this box dissolves: the filters and each proposal are cards of their own */}
+      <Card ref={list} className="gap-0 py-0 max-lg:gap-3 max-lg:overflow-visible max-lg:bg-transparent max-lg:shadow-none max-lg:ring-0">
+        <div className="grid gap-4 p-3 max-lg:rounded-xl max-lg:border max-lg:bg-card max-lg:shadow-xs sm:p-4 lg:border-b lg:flex lg:items-end lg:gap-3">
           <div className="flex gap-2 lg:flex-1">
             <label className="relative flex-1">
               <span className="sr-only">Search</span>
@@ -115,40 +146,57 @@ export default function Register() {
         </div>
         {!rows && !error && <LoadingRows what="proposals" className="p-5" />}
         {shown && shown.length > 0 && (
-          <Table>
-            <TableHeader className="bg-muted">
-              <TableRow className="[&>th]:px-4 [&>th]:text-muted-foreground sm:[&>th]:px-5">
+          <Table className="max-lg:block">
+            <TableHeader className="bg-muted max-lg:hidden">
+              <TableRow className="[&>th]:px-4 [&>th]:text-muted-foreground xl:[&>th]:px-5">
                 <TableHead>Company</TableHead>
-                <TableHead className="max-md:hidden">Salesperson</TableHead>
-                <TableHead className="max-lg:hidden">Date of call</TableHead>
+                <TableHead>Salesperson</TableHead>
+                <TableHead>Date of call</TableHead>
                 <TableHead>Status</TableHead>
-                <TableHead className="max-lg:hidden">Created</TableHead>
-                <TableHead className="max-sm:hidden">Last change</TableHead>
+                <TableHead>Created</TableHead>
+                <TableHead>Last change</TableHead>
+                <TableHead className="text-right">Actions</TableHead>
               </TableRow>
             </TableHeader>
-            <TableBody>
-              {shown.map((r) => (
-                <TableRow key={r.id} className="[&>td]:px-4 [&>td]:py-3.5 sm:[&>td]:px-5">
-                  <TableCell className="whitespace-normal wrap-anywhere">
-                    <Link href={`/proposals/${r.id}`} className="font-medium text-primary underline-offset-4 hover:underline">{r.company_name}</Link>
+            <TableBody className="max-lg:grid max-lg:gap-3 sm:max-lg:grid-cols-2 max-lg:[&_tr:last-child]:border">
+              {shown.slice(start, end).map((r) => (
+                <TableRow key={r.id} className="max-lg:flex max-lg:flex-wrap max-lg:content-start max-lg:justify-between max-lg:gap-x-4 max-lg:gap-y-3 max-lg:rounded-xl max-lg:border max-lg:bg-card max-lg:p-4 max-lg:hover:bg-card max-lg:[&>td]:p-0 lg:[&>td]:px-4 lg:[&>td]:py-3.5 xl:[&>td]:px-5">
+                  <TableCell className="whitespace-normal wrap-anywhere max-lg:-order-2 max-lg:grow max-lg:basis-28">
+                    <Link href={`/proposals/${r.id}`} className="font-medium text-primary underline-offset-4 hover:underline max-lg:text-base">{r.company_name}</Link>
                     <span className="block text-muted-foreground">{r.client_name}</span>
-                    {r.date_of_call && <span className="block text-muted-foreground lg:hidden">Call on {callDay(r)}</span>}
+                    {pdf.id === r.id && (pdf.problem ? <span role="alert" className="block text-destructive">{pdf.problem}</span> : <span role="status" className="block">Preparing the PDF…</span>)}
                   </TableCell>
-                  <TableCell className="max-md:hidden">
+                  <TableCell className={cn('whitespace-normal wrap-anywhere', HALF)}>
+                    <Label>Salesperson</Label>
                     {r.salesperson_name}
                     {r.owner_name !== r.salesperson_name && <span className="block text-muted-foreground">Created by {r.owner_name}</span>}
                   </TableCell>
-                  <TableCell className="text-muted-foreground tabular-nums max-lg:hidden">{callDay(r) ?? '–'}</TableCell>
-                  <TableCell>
+                  <TableCell className={cn('tabular-nums lg:text-muted-foreground', HALF)}><Label>Date of call</Label>{callDay(r) ?? '–'}</TableCell>
+                  <TableCell className="max-lg:-order-1 max-lg:basis-full">
                     <StatusBadge status={r.status} />
                     {r.has_error && <span className="mt-1 block text-destructive">Delivery problem</span>}
                   </TableCell>
-                  <TableCell className="text-muted-foreground tabular-nums max-lg:hidden">{day(r.created_at)}</TableCell>
-                  <TableCell className="text-muted-foreground tabular-nums max-sm:hidden">{dateTime(r.updated_at)}</TableCell>
+                  <TableCell className={cn('tabular-nums lg:text-muted-foreground', HALF)}><Label>Created</Label>{day(r.created_at)}</TableCell>
+                  <TableCell className={cn('tabular-nums lg:text-muted-foreground', HALF)}><Label>Last change</Label>{dateTime(r.updated_at)}</TableCell>
+                  <TableCell className="text-right max-lg:-order-2 max-lg:-mt-1.5 max-lg:-mr-2 lg:py-0! lg:pr-1! xl:pr-2!">
+                    <RowMenu name={r.company_name}>
+                      <RowAction asChild><Link href={`/proposals/${r.id}`}>{next(r)}</Link></RowAction>
+                      <RowAction disabled={pdf.id === r.id && !pdf.problem} onSelect={() => savePdf(r)}>Download PDF</RowAction>
+                    </RowMenu>
+                  </TableCell>
                 </TableRow>
               ))}
             </TableBody>
           </Table>
+        )}
+        {shown && shown.length > PER_PAGE && (
+          <nav aria-label="Pages" className="flex items-center justify-between gap-3 lg:border-t lg:px-4 lg:py-3 xl:px-5">
+            <p role="status" className="text-muted-foreground tabular-nums">{start + 1}–{end} of {shown.length}</p>
+            <div className="flex gap-2">
+              <Button variant="outline" disabled={page === 1} onClick={() => turn(page - 1)}>Previous</Button>
+              <Button variant="outline" disabled={end === shown.length} onClick={() => turn(page + 1)}>Next</Button>
+            </div>
+          </nav>
         )}
         {shown?.length === 0 && (
           <div className="grid justify-items-center gap-3 px-6 py-16 text-center">
@@ -159,7 +207,7 @@ export default function Register() {
                 : status === 'pending_approval' && !term && !on ? 'Nothing is waiting for approval.' : 'No proposals match this.'}
             </p>
             {(status || term || on > 0) && rows!.length > 0 && (
-              <Button variant="outline" onClick={() => setFilters(EVERYTHING)}>Show all proposals</Button>
+              <Button variant="outline" onClick={() => set(EVERYTHING)}>Show all proposals</Button>
             )}
           </div>
         )}

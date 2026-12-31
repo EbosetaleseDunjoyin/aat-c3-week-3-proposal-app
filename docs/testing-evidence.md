@@ -75,6 +75,9 @@
 | 62 | The date of the call in the proposals list | Pass: a column on a computer, under the client on a phone. The same day in every time zone, and a dash for older drafts without one |
 | 63 | Searching inside the Client and Created by lists | Pass: part of a name is enough, without capitals or accents, by mouse or keyboard, and it fits a phone |
 | 64 | How many trips opening the app takes | Pass: the session, the profile and the page's data are asked for together. A profile is only used if the session check gives the same person |
+| 65 | The three-dot menu on each proposal in the list | Pass: Edit, Review or View, by role and stage, and Download PDF. What happens to the PDF is said on that row |
+| 66 | More than ten proposals | Pass: ten to a page, and a new search or filter starts at the first page |
+| 67 | The list on a phone and a tablet | Pass: each proposal is a card with everything the table shows, one or two to a line |
 
 ## Live Claude results
 
