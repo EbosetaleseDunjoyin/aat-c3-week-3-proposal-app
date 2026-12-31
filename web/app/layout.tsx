@@ -1,5 +1,6 @@
 import type { Metadata } from 'next';
 import localFont from 'next/font/local';
+import { applyTheme } from '@/lib/theme';
 import './globals.css';
 
 const plex = localFont({
@@ -8,14 +9,19 @@ const plex = localFont({
     { path: './fonts/IBMPlexSans-SemiBold.ttf', weight: '600' },
   ],
   display: 'swap',
+  variable: '--font-plex',
 });
 
 export const metadata: Metadata = { title: 'Koya proposals', robots: { index: false, follow: false } };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
-    <html lang="en" className={plex.className}>
-      <body>{children}</body>
+    // The theme adds a class to <html>, and extensions such as Grammarly add attributes to <body>, before React loads. This covers only these two tags, not what is inside them.
+    <html lang="en" className={plex.variable} suppressHydrationWarning>
+      <body suppressHydrationWarning>
+        <script dangerouslySetInnerHTML={{ __html: `(${applyTheme})()` }} />
+        {children}
+      </body>
     </html>
   );
 }

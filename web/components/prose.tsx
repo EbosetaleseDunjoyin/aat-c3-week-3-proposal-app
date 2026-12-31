@@ -10,7 +10,7 @@ export function Prose({ text }: { text: string }) {
   }
   return blocks.map((block, i) =>
     Array.isArray(block) ? (
-      <ul key={i}>{block.map((item, j) => <li key={j}><Marked text={item} /></li>)}</ul>
+      <ul key={i} className="grid list-disc gap-1.5 pl-5 marker:text-primary">{block.map((item, j) => <li key={j}><Marked text={item} /></li>)}</ul>
     ) : (
       <p key={i}><Marked text={block} /></p>
     ),
@@ -18,5 +18,5 @@ export function Prose({ text }: { text: string }) {
 }
 
 function Marked({ text }: { text: string }) {
-  return text.split(/(\[To be confirmed\b[^\]]*\]?)/i).map((part, i) => (i % 2 ? <mark key={i}>{part}</mark> : part));
+  return text.split(/(\[To be confirmed\b[^\]]*\]?)/i).map((part, i) => (i % 2 ? <mark key={i} className="rounded-sm bg-highlighter box-decoration-clone px-1 text-highlighter-foreground">{part}</mark> : part));
 }

@@ -1,0 +1,22 @@
+import { cn } from 'cn';
+import { STATUS, type Status } from '@/lib/types';
+import { Badge } from './ui/badge';
+
+/** Yellow waits for a person, an outline is not done yet, solid green is finished. */
+export const DOT: Record<Status, string> = {
+  draft: 'border-muted-foreground',
+  pending_approval: 'border-foreground bg-highlighter',
+  changes_requested: 'border-foreground bg-highlighter',
+  approved: 'border-primary',
+  sending: 'border-primary',
+  sent: 'border-primary bg-primary',
+};
+
+export function StatusBadge({ status }: { status: Status }) {
+  return (
+    <Badge variant="outline" className="h-6 gap-1.5 bg-card px-2.5">
+      <span aria-hidden className={cn('size-2 rounded-full border-[1.5px]', DOT[status])} />
+      {STATUS[status]}
+    </Badge>
+  );
+}

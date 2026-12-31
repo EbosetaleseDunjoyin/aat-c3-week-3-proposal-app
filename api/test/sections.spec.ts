@@ -24,6 +24,10 @@ describe('money figures without a source', () => {
     ['It is $5,000.', '5,000USD', []],
     ['It is ₦4,500,000, paid twice.', 'N4.5m', []],
     ['It is $10,000 to $12,000.', '10k to 12k', []],
+    ['It is $18,000 to $24,000.', '$18-24k', []],
+    ['It is $18-24k.', '$18,000 to $24,000', []],
+    ['It is ₦1.5 million to ₦2 million.', 'N1.5 - 2m, 12-18 wks', []],
+    ['It is $18,000 to $30,000, or $12,000.', '$18-24k in 10-12 weeks', ['$30,000', '$12,000']],
     ['It is US$500 and NGN 2 million.', '', ['$500', 'NGN 2 million']],
     ['In 2026, 1,000 staff over 8 months', '', []],
   ])('compares amounts however they are written: %s', (pricing, source, unmatched) => {

@@ -48,10 +48,13 @@ export interface Intake {
 
 export interface ProposalRow {
   id: string;
+  owner_id: string;
+  owner_name: string;
   client_name: string;
   company_name: string;
   salesperson_name: string;
   status: Status;
+  created_at: string;
   updated_at: string;
   has_error: boolean;
 }

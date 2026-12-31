@@ -1,10 +1,30 @@
 'use client';
+import { cn } from 'cn';
+import { FileText, ListFilter, Plus, Search } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useState } from 'react';
-import { api, errorText } from '@/lib/api';
-import { dateTime } from '@/lib/format';
-import { type ProposalRow, STATUS, type Status } from '@/lib/types';
+import { Field } from '@/components/field';
+import { LoadingRows } from '@/components/loading';
 import { useMe } from '@/components/me';
+import { Problem } from '@/components/problem';
+import { DOT, StatusBadge } from '@/components/status-badge';
+import { Button } from '@/components/ui/button';
+import { Card } from '@/components/ui/card';
+import { Input } from '@/components/ui/input';
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
+import { Skeleton } from '@/components/ui/skeleton';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { api, errorText } from '@/lib/api';
+import { dateTime, day, fieldDay } from '@/lib/format';
+import { type ProposalRow, STATUS, type Status } from '@/lib/types';
+
+const STAGES = Object.keys(STATUS) as Status[];
+const EVERYTHING = { status: '' as Status | '', search: '', client: '', owner: '', from: '', to: '' };
+
+/** The same company typed with other capitals or a stray space is one client. */
+const clientOf = (r: ProposalRow) => r.company_name.trim().toLowerCase();
+/** Each value once, by name. */
+const choices = (list: [value: string, name: string][] = []) => [...new Map(list)].sort(([, a], [, b]) => a.localeCompare(b));
 
 export default function Register() {
   const me = useMe();
@@ -12,62 +32,140 @@ export default function Register() {
   const [rows, setRows] = useState<ProposalRow[] | null>(null);
   const [error, setError] = useState('');
   // Approvers come here to find what is waiting for them
-  const [status, setStatus] = useState<Status | ''>(me.role === 'approver' ? 'pending_approval' : '');
-  const [search, setSearch] = useState('');
+  const [filters, setFilters] = useState<typeof EVERYTHING>({ ...EVERYTHING, status: me.role === 'approver' ? 'pending_approval' : '' });
+  const [open, setOpen] = useState(false); // only matters on small screens, where the filters are folded away
+  const { status, search, client, owner, from, to } = filters;
+  const set = (change: Partial<typeof EVERYTHING>) => setFilters((f) => ({ ...f, ...change }));
 
   useEffect(() => {
     api.get<ProposalRow[]>('/proposals').then(setRows, (e) => setError(errorText(e)));
   }, []);
 
   const term = search.trim().toLowerCase();
-  const shown = rows?.filter(
-    (r) => (!status || r.status === status) && `${r.company_name} ${r.client_name} ${r.salesperson_name}`.toLowerCase().includes(term),
+  const on = [client, owner, from, to].filter(Boolean).length;
+  const found = rows?.filter((r) =>
+    `${r.company_name} ${r.client_name} ${r.salesperson_name}`.toLowerCase().includes(term)
+    && (!client || clientOf(r) === client) && (!owner || r.owner_id === owner)
+    && (!from || fieldDay(r.created_at) >= from) && (!to || fieldDay(r.created_at) <= to));
+  const shown = found?.filter((r) => !status || r.status === status);
+  // shortcut: the API returns the 1000 newest proposals, so these count only those; count in the database when there are more
+  const count = (s: Status | '') => found?.filter((r) => !s || r.status === s).length;
+
+  const stage = (value: Status | '', label: string) => (
+    <button
+      key={value} type="button" aria-pressed={status === value} onClick={() => set({ status: value })}
+      className="group grid content-start gap-1.5 border-b-3 border-b-transparent bg-card px-3 pt-3.5 pb-2.5 text-left outline-none last:odd:col-span-full sm:px-5 lg:min-w-max lg:flex-1 hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:border-b-primary aria-pressed:bg-accent"
+    >
+      <span className="text-2xl leading-none font-semibold tabular-nums">{count(value) ?? (error ? '–' : <Skeleton className="h-6 w-8" />)}</span>
+      <span className="flex items-center gap-1.5 text-[0.8125rem] text-muted-foreground sm:text-sm group-aria-pressed:text-accent-foreground">
+        {value && <span aria-hidden className={cn('size-2 shrink-0 rounded-full border-[1.5px]', DOT[value])} />}
+        {label}
+      </span>
+    </button>
   );
 
+  // Radix does not take an empty value, so "all" stands for no filter
+  const pick = (id: 'client' | 'owner', label: string, all: string, list: [string, string][], className?: string) => (
+    <div className={cn('grid min-w-0 gap-1.5 text-sm', className)}>
+      <span id={`by-${id}`} className="font-medium">{label}</span>
+      <Select value={filters[id] || 'all'} onValueChange={(value) => set({ [id]: value === 'all' ? '' : value })}>
+        <SelectTrigger aria-labelledby={`by-${id}`} className="w-full min-w-0"><SelectValue /></SelectTrigger>
+        <SelectContent position="popper" className="max-h-80 max-w-[calc(100vw-2rem)]">
+          <SelectItem value="all">{all}</SelectItem>
+          {list.map(([value, name]) => <SelectItem key={value} value={value}>{name}</SelectItem>)}
+        </SelectContent>
+      </Select>
+    </div>
+  );
+  const seesOthers = me.role !== 'salesperson';
+
   return (
-    <div className="page">
-      <div className="title-row">
+    <div className="mx-auto grid max-w-7xl gap-6 px-4 pt-6 pb-20 *:min-w-0 sm:px-8 sm:pt-10">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <h1>Proposals</h1>
-        {canWrite && <Link className="button primary" href="/proposals/new">New proposal</Link>}
+        {canWrite && <Button asChild><Link href="/proposals/new"><Plus aria-hidden />New proposal</Link></Button>}
       </div>
-      <div className="filters">
-        <label className="field"><span>Search</span>
-          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} placeholder="Company, client or salesperson" />
-        </label>
-        <label className="field"><span>Status</span>
-          <select value={status} onChange={(e) => setStatus(e.target.value as Status | '')}>
-            <option value="">Any status</option>
-            {Object.entries(STATUS).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
-          </select>
-        </label>
-      </div>
-      {error && <p className="error" role="alert">{error}</p>}
-      {!rows && !error && <p className="muted" role="status">Loading proposals…</p>}
-      {shown && shown.length > 0 && (
-        <div className="scroll">
-          <table>
-            <thead><tr><th>Company</th><th>Client</th><th>Salesperson</th><th>Status</th><th>Last change</th></tr></thead>
-            <tbody>
-              {shown.map((r) => (
-                <tr key={r.id}>
-                  <td><Link href={`/proposals/${r.id}`}>{r.company_name}</Link></td>
-                  <td>{r.client_name}</td>
-                  <td>{r.salesperson_name}</td>
-                  <td><span className={`status ${r.status}`}>{STATUS[r.status]}</span>{r.has_error && <span className="problem">Delivery problem</span>}</td>
-                  <td>{dateTime(r.updated_at)}</td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+      <Problem>{error}</Problem>
+
+      <Card className="py-0">
+        {/* The gaps let the border colour through, which draws the lines between the cells */}
+        <div role="group" aria-label="Stage" className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 lg:flex">
+          {stage('', 'All')}
+          {/* Sending lasts seconds, so it only takes up room when something is in it */}
+          {STAGES.filter((s) => s !== 'sending' || status === s || count(s)).map((s) => stage(s, STATUS[s]))}
         </div>
-      )}
-      {shown?.length === 0 && (
-        <p className="empty">
-          {rows!.length === 0
-            ? canWrite ? 'No proposals yet. Start one with the notes from your last discovery call.' : 'No proposals have been submitted yet.'
-            : status === 'pending_approval' && !term ? 'Nothing is waiting for approval.' : 'No proposals match this search.'}
-        </p>
-      )}
+      </Card>
+
+      <Card className="gap-0 py-0">
+        <div className="grid gap-4 border-b p-3 sm:p-4 lg:flex lg:items-end lg:gap-3">
+          <div className="flex gap-2 lg:flex-1">
+            <label className="relative flex-1">
+              <span className="sr-only">Search</span>
+              <Search aria-hidden className="absolute top-3 left-3 size-4 text-muted-foreground" />
+              <Input type="search" className="pl-9 text-ellipsis" value={search} onChange={(e) => set({ search: e.target.value })} placeholder="Company, client or salesperson" />
+            </label>
+            <Button variant="outline" className="lg:hidden" aria-expanded={open} aria-label={on ? `Filters, ${on} on` : 'Filters'} onClick={() => setOpen(!open)}>
+              <ListFilter aria-hidden />Filters{on > 0 && <span className="tabular-nums">{on}</span>}
+            </Button>
+          </div>
+          <div className={cn('grid grid-cols-2 items-end gap-3 lg:auto-cols-[8.5rem] lg:grid-flow-col lg:grid-cols-none', !open && 'max-lg:hidden')}>
+            {pick('client', 'Client', 'All clients', choices(rows?.map((r) => [clientOf(r), r.company_name.trim()])), seesOthers ? '' : 'max-lg:col-span-2')}
+            {/* Salespeople are only sent their own, so there is nobody to choose between */}
+            {seesOthers && pick('owner', 'Created by', 'Whole team', choices(rows?.map((r) => [r.owner_id, r.owner_name])))}
+            <Field label="Created from"><Input type="date" value={from} max={to} onChange={(e) => set({ from: e.target.value })} /></Field>
+            <Field label="Created to"><Input type="date" value={to} min={from} onChange={(e) => set({ to: e.target.value })} /></Field>
+            {/* Always there, so the filters do not move when the first one is set */}
+            <Button variant="outline" className="max-lg:col-span-2" disabled={!on} onClick={() => set({ client: '', owner: '', from: '', to: '' })}>Clear filters</Button>
+          </div>
+        </div>
+        {!rows && !error && <LoadingRows what="proposals" className="p-5" />}
+        {shown && shown.length > 0 && (
+          <Table>
+            <TableHeader className="bg-muted">
+              <TableRow className="[&>th]:px-4 [&>th]:text-muted-foreground sm:[&>th]:px-5">
+                <TableHead>Company</TableHead>
+                <TableHead className="max-md:hidden">Salesperson</TableHead>
+                <TableHead>Status</TableHead>
+                <TableHead className="max-lg:hidden">Created</TableHead>
+                <TableHead className="max-sm:hidden">Last change</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {shown.map((r) => (
+                <TableRow key={r.id} className="[&>td]:px-4 [&>td]:py-3.5 sm:[&>td]:px-5">
+                  <TableCell className="whitespace-normal wrap-anywhere">
+                    <Link href={`/proposals/${r.id}`} className="font-medium text-primary underline-offset-4 hover:underline">{r.company_name}</Link>
+                    <span className="block text-muted-foreground">{r.client_name}</span>
+                  </TableCell>
+                  <TableCell className="max-md:hidden">
+                    {r.salesperson_name}
+                    {r.owner_name !== r.salesperson_name && <span className="block text-muted-foreground">Created by {r.owner_name}</span>}
+                  </TableCell>
+                  <TableCell>
+                    <StatusBadge status={r.status} />
+                    {r.has_error && <span className="mt-1 block text-destructive">Delivery problem</span>}
+                  </TableCell>
+                  <TableCell className="text-muted-foreground tabular-nums max-lg:hidden">{day(r.created_at)}</TableCell>
+                  <TableCell className="text-muted-foreground tabular-nums max-sm:hidden">{dateTime(r.updated_at)}</TableCell>
+                </TableRow>
+              ))}
+            </TableBody>
+          </Table>
+        )}
+        {shown?.length === 0 && (
+          <div className="grid justify-items-center gap-3 px-6 py-16 text-center">
+            <FileText aria-hidden className="size-8 text-muted-foreground" />
+            <p className="max-w-sm text-base text-balance">
+              {rows!.length === 0
+                ? canWrite ? 'No proposals yet. Start one with the notes from your last discovery call.' : 'No proposals have been submitted yet.'
+                : status === 'pending_approval' && !term && !on ? 'Nothing is waiting for approval.' : 'No proposals match this.'}
+            </p>
+            {(status || term || on > 0) && rows!.length > 0 && (
+              <Button variant="outline" onClick={() => setFilters(EVERYTHING)}>Show all proposals</Button>
+            )}
+          </div>
+        )}
+      </Card>
     </div>
   );
 }

@@ -75,6 +75,12 @@ describe('proposal visibility (11)', () => {
     await t.sue.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: 'x' }).expect(404);
     expect((await t.sue.get('/proposals')).body.map((x: { id: string }) => x.id)).not.toContain(p.id);
   });
+  it('says who created each proposal and when, whoever is named as the salesperson', async () => {
+    const p = await t.proposal(t.sue, 'intake', { client_name: 'A', company_name: 'B', salesperson_name: 'Someone else' });
+    const row = (await t.ada.get('/proposals')).body.find((x: { id: string }) => x.id === p.id);
+    expect(row).toMatchObject({ owner_id: t.sue.id, owner_name: 'Sue', salesperson_name: 'Someone else' });
+    expect(Date.now() - Date.parse(row.created_at)).toBeLessThan(60_000);
+  });
   it('shows approvers a proposal only once it is submitted, and never lets them edit it', async () => {
     const p = await t.proposal(t.sam);
     await t.ava.get(`/proposals/${p.id}`).expect(404);
@@ -101,7 +107,7 @@ describe('users and roles', () => {
     const { body } = await t.ada.post('/users', person).expect(201);
     expect(body).toMatchObject({ email: 'new@koya.example', role: 'approver' });
     await t.ada.patch(`/users/${body.id}`, { role: 'salesperson' }).expect(200);
-    await t.as(body.id).post('/proposals', { client_name: 'A', company_name: 'B' }).expect(201);
+    await t.as(body.id).post('/proposals', { client_name: 'A', company_name: 'New Co', client_email: 'a@new.example', date_of_call: '2026-12-20' }).expect(201);
   });
   it('shuts out someone who has been removed, at once, and can let them back in', async () => {
     const p = await t.proposal(t.sue);

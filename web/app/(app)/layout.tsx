@@ -1,8 +1,14 @@
 'use client';
+import { LogOut } from 'lucide-react';
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
 import { MeContext } from '@/components/me';
+import { LoadingPage, LoadingProposal } from '@/components/loading';
+import { Notice } from '@/components/notice';
+import { ThemePicker } from '@/components/theme-picker';
+import { Button } from '@/components/ui/button';
+import { Skeleton } from '@/components/ui/skeleton';
 import { api, ApiError, errorText, onSignedOut, signOut } from '@/lib/api';
 import type { Me } from '@/lib/types';
 
@@ -22,29 +28,47 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
 
   if (error) {
     return (
-      <main className="login"><div>
-        <h1>You are not in yet</h1>
+      <Notice title="You are not in yet">
         <p role="alert">{error}</p>
-        <button onClick={signOut}>Sign out</button>
-      </div></main>
+        <Button variant="outline" onClick={signOut}>Sign out</Button>
+      </Notice>
     );
   }
-  if (!me) return <p className="loading" role="status">Loading…</p>;
+  const Loading = path.startsWith('/proposals/') && path !== '/proposals/new' ? LoadingProposal : LoadingPage;
+
+  const tab = (href: string, label: string, here: boolean) => (
+    <Link
+      href={href} aria-current={here ? 'page' : undefined}
+      className="rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none aria-[current]:bg-accent aria-[current]:text-accent-foreground"
+    >
+      {label}
+    </Link>
+  );
 
   return (
     <MeContext.Provider value={me}>
-      <header className="bar">
-        <Link href="/" className="brand">Koya proposals</Link>
-        <nav>
-          <Link href="/" aria-current={path === '/' ? 'page' : undefined}>Proposals</Link>
-          {me.permissions.includes('user.manage') && (
-            <Link href="/team" aria-current={path === '/team' ? 'page' : undefined}>Team</Link>
-          )}
-        </nav>
-        <p className="who">{me.full_name}, {me.role}</p>
-        <button className="quiet" onClick={signOut}>Sign out</button>
+      <header className="sticky top-0 z-40 border-b bg-card">
+        <div className="mx-auto flex h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-8">
+          <Link href="/" className="mr-1 font-semibold whitespace-nowrap text-primary sm:mr-4">Koya<span className="max-sm:hidden"> proposals</span></Link>
+          <nav className="mr-auto flex gap-1">
+            {tab('/', 'Proposals', path === '/' || path.startsWith('/proposals'))}
+            {me?.permissions.includes('user.manage') && tab('/team', 'Team', path === '/team')}
+          </nav>
+          {me ? (
+            <>
+              <p className="text-right text-sm leading-tight max-sm:hidden">
+                <span className="block font-medium">{me.full_name}</span>
+                <span className="text-muted-foreground capitalize">{me.role}</span>
+              </p>
+              <ThemePicker />
+              <Button variant="ghost" className="px-3" onClick={signOut}>
+                <LogOut aria-hidden /><span className="max-sm:sr-only">Sign out</span>
+              </Button>
+            </>
+          ) : <Skeleton className="h-8 w-24 sm:w-56" />}
+        </div>
       </header>
-      <main>{children}</main>
+      <main>{me ? children : <Loading />}</main>
     </MeContext.Provider>
   );
 }

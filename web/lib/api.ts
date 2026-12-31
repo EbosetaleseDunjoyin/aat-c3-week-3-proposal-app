@@ -1,7 +1,8 @@
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
 
 export class ApiError extends Error {
-  constructor(message: string, readonly status: number, readonly reference?: string) {
+  /** existing: the proposal that a new one repeats, or null when this person may not open it. */
+  constructor(message: string, readonly status: number, readonly reference?: string, readonly existing?: string | null) {
     super(message);
   }
 }
@@ -34,7 +35,7 @@ async function send(method: string, path: string, body?: object, token = '') {
   if (res.ok) return res;
   const problem = await res.json().catch(() => ({}));
   const fallback = res.status === 413 ? 'That file is too large. Files can be up to 4 MB.' : `The server returned an error (${res.status}). Try again.`;
-  throw new ApiError(problem.message ?? fallback, res.status, problem.reference);
+  throw new ApiError(problem.message ?? fallback, res.status, problem.reference, problem.existing);
 }
 
 // ---- the signed-in session. The API talks to Supabase; the browser only keeps the tokens.
@@ -107,6 +108,12 @@ export const api = {
   patch: <T>(path: string, body: object) => json<T>('PATCH', path, body),
   delete: <T>(path: string) => json<T>('DELETE', path),
   file: async (path: string) => (await call('GET', path)).blob(),
+  upload: async <T>(path: string, file: File) => {
+    if (file.size > 4 * 1024 * 1024) throw new ApiError(`${file.name} is too large. Files can be up to 4 MB.`, 413);
+    const form = new FormData();
+    form.append('file', file);
+    return json<T>('POST', path, form);
+  },
 };
 
 export const errorText = (error: unknown) => {

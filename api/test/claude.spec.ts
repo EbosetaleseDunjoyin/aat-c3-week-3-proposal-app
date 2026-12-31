@@ -1,6 +1,7 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ClaudeWriter } from '../src/ai/claude.writer.js';
+import { MODEL } from '../src/config.js';
 import { CONTENT, INTAKE } from './harness.js';
 
 /** The real SDK talking to a local server, so the request we send and the errors we show are both checked. */
@@ -32,7 +33,7 @@ afterAll(() => {
 });
 
 const message = (value: unknown, stop_reason = 'end_turn') => ({
-  id: 'msg_1', type: 'message', role: 'assistant', model: 'claude-sonnet-5', stop_reason, stop_sequence: null,
+  id: 'msg_1', type: 'message', role: 'assistant', model: MODEL, stop_reason, stop_sequence: null,
   content: value === null ? [] : [{ type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value) }],
   usage: { input_tokens: 1, output_tokens: 1 },
 });
@@ -40,7 +41,7 @@ const intake = { salesperson_name: 'Sam', ...INTAKE };
 const draft = { content: CONTENT, gaps: [], materials_used: [] };
 const generate = () => new ClaudeWriter().generate({ intake, materials: [] });
 
-it('asks Sonnet 5 for structured output, with attachments first and the client email left out', async () => {
+it('asks Claude for structured output, with attachments first and the client email left out', async () => {
   reply = { body: message(draft) };
   const result = await new ClaudeWriter().generate({
     intake: { ...intake, estimated_pricing: '' },
@@ -48,8 +49,8 @@ it('asks Sonnet 5 for structured output, with attachments first and the client e
   });
   expect(result).toEqual(draft);
   const [body] = requests;
-  expect(body.model).toBe('claude-sonnet-5');
-  expect(body.output_config).toMatchObject({ effort: 'high', format: { type: 'json_schema' } });
+  expect(body.model).toBe(MODEL);
+  expect(body.output_config).toMatchObject({ effort: 'xhigh', format: { type: 'json_schema' } });
   const [text, pdf, prompt] = body.messages[0].content;
   expect(text).toMatchObject({ type: 'document', title: 'notes', source: { type: 'text', data: 'Lagos' } });
   expect(pdf).toMatchObject({ source: { media_type: 'application/pdf' }, cache_control: { type: 'ephemeral' } });
@@ -64,6 +65,19 @@ it('regenerates one section with the instruction and the rest as context', async
   expect(requests[0].messages[0].content.at(-1).text).toMatch(/Rewrite only the "pricing" section[\s\S]+Two payments/);
 });
 
+it('reads a file into the call details without the rules for writing a proposal', async () => {
+  const found = {
+    client_needs_summary: 'Slow onboarding', project_scope: 'A portal', goals_and_objectives: '',
+    recommended_services: '', proposed_timeline: '', estimated_pricing: '',
+  };
+  reply = { body: message(found) };
+  expect(await new ClaudeWriter().read({ name: 'call.pdf', pdf: Buffer.from('%PDF-') })).toEqual(found);
+  const [body] = requests;
+  expect(body.messages[0].content[0]).toMatchObject({ type: 'document', title: 'call.pdf', source: { media_type: 'application/pdf' } });
+  expect(Object.keys(body.output_config.format.schema.properties)).toEqual(Object.keys(found));
+  expect(body.system).not.toMatch(/You write client proposals/);
+});
+
 it.each<[string, Reply, RegExp]>([
   ['a refusal', { body: message(null, 'refusal') }, /declined/],
   ['a cut-off answer', { body: message('{"content": {"introd', 'max_tokens') }, /cut off|incomplete/],
@@ -72,6 +86,8 @@ it.each<[string, Reply, RegExp]>([
   ['no credit left, sent as a bad request', { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Your credit balance is too low to access the Anthropic API.' } } }, /credit has run out/],
   ['an overload', { status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } }, /busy.*req_test/],
   ['a bad request', { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'PDF has too many pages' } } }, /too many pages/],
+  ['a PDF with a password', { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'messages.0.content.0.pdf.source.base64.data: The PDF specified is password protected.' } } }, /^A PDF has a password.*without one/],
+  ['a damaged PDF', { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'messages.0.content.0.pdf.source.base64.data: The PDF specified was not valid.' } } }, /^A PDF is damaged/],
   ['a lost connection', { drop: true }, /Could not reach Claude/],
 ])('explains %s', async (_, r, expected) => {
   reply = r;

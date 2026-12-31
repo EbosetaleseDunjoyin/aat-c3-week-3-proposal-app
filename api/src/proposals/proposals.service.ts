@@ -43,6 +43,11 @@ interface MaterialRow {
   storage_path: string | null;
   size_bytes: number;
 }
+interface Upload {
+  name: string;
+  text?: string;
+  file?: Buffer;
+}
 interface Event {
   action: string;
   step?: string;
@@ -110,7 +115,7 @@ export class ProposalsService {
 
   // ---- drafting
 
-  async create(user: User, key: string, input: Partial<Intake>) {
+  async create(user: User, key: string, input: Partial<Intake> & { separate?: true }) {
     const id = await this.write<string>('create_proposal', {
       p_actor: user.id,
       p_set: {
@@ -137,21 +142,22 @@ export class ProposalsService {
     return this.detail(user, id);
   }
 
-  async addMaterial(user: User, id: string, key: string, input: { name: string; text?: string; file?: Buffer }) {
-    const isPdf = !!input.file && /\.pdf$/i.test(input.name);
-    const text = isPdf ? undefined : (input.text ?? readText(input.name, input.file!));
-    if (isPdf && input.file!.subarray(0, 5).toString('latin1') !== '%PDF-') {
-      throw new UnsupportedMediaTypeException(`${input.name} is not a valid PDF.`);
-    }
-    if (text !== undefined && !text.trim()) throw new UnprocessableEntityException(`${input.name} is empty.`);
-    if (text && text.length > MAX_TEXT) throw new UnprocessableEntityException(`${input.name} is too long. Keep text under 200,000 characters.`);
+  /** What a file says about the call, for the salesperson to check. Neither the file nor the answer is saved. */
+  async readFile(user: User, input: Upload) {
+    const material = checked(input);
+    await this.payFor(user);
+    return this.writer.read(material);
+  }
+
+  async addMaterial(user: User, id: string, key: string, input: Upload) {
+    const { pdf, text } = checked(input);
     const size = input.file?.length ?? Buffer.byteLength(text!);
-    const path = isPdf ? `${id}/materials/${randomUUID()}.pdf` : null;
+    const path = pdf ? `${id}/materials/${randomUUID()}.pdf` : null;
 
     const added = (p: Proposal) => p.materials.some((m) => m.id === key);
     if (added(await this.find(user, id))) return this.detail(user, id); // the same request, sent again
-    if (path) await this.store(path, input.file!);
-    const attach: MaterialRow = { id: key, name: input.name, kind: isPdf ? 'pdf' : 'text', text: text ?? null, storage_path: path, size_bytes: size };
+    if (path) await this.store(path, pdf!);
+    const attach: MaterialRow = { id: key, name: input.name, kind: pdf ? 'pdf' : 'text', text: text ?? null, storage_path: path, size_bytes: size };
     try {
       await this.change(user, id, { from: EDITABLE, event: { action: 'attach', detail: input.name }, attach }, (p) => {
         if (added(p)) throw new ConflictException('This attachment is already being added.');
@@ -371,6 +377,10 @@ export class ProposalsService {
 
   private write<T>(fn: string, args: object) {
     return this.db.call<T>(fn, args).catch((cause) => {
+      if (cause.code === 'KDUP1') {
+        const { id, owner_name, company_name, status } = JSON.parse(cause.message) as { id: string | null; owner_name: string; company_name: string; status: Status };
+        throw new ConflictException({ message: `There is already a proposal for this client and call date: ${company_name}, by ${owner_name}. It is ${LABEL[status]}.`, existing: id });
+      }
       if (fn !== 'log_events' && cause.code !== 'KLOG1') throw cause;
       throw new StepError('log', 'The activity log could not be written, so this step was stopped.', 500, { cause });
     });
@@ -389,7 +399,7 @@ export class ProposalsService {
   private async writable(user: User, id: string) {
     const p = await this.find(user, id);
     if (!EDITABLE.includes(p.status)) throw new ConflictException(`This proposal is ${LABEL[p.status]}, so it cannot be changed.`);
-    await this.limits.use(`claude:${user.id}`, 60, 60 * 60); // each use costs money
+    await this.payFor(user);
     const materials: Material[] = await Promise.all(
       p.materials.map(async (m) =>
         m.kind === 'pdf' ? { name: m.name, pdf: await this.fetch(m.storage_path!) } : { name: m.name, text: m.text! },
@@ -398,6 +408,8 @@ export class ProposalsService {
     return { p, materials };
   }
 
+  /** Each use of Claude costs money. */
+  private payFor = (user: User) => this.limits.use(`claude:${user.id}`, 60, 60 * 60);
   private store = (path: string, bytes: Buffer) =>
     this.files.put(path, bytes, 'application/pdf').catch((cause) => {
       throw new StepError('storage', `The file could not be stored: ${messageOf(cause)}`, 502, { cause });
@@ -418,15 +430,29 @@ function refuseOwn(user: User, p: Proposal) {
   if (p.owner_id === user.id && user.role !== 'admin') throw new ForbiddenException('You cannot review your own proposal.');
 }
 
-function blockers(p: Pick<Proposal, 'content' | 'client_email'>) {
+function blockers(p: Pick<Proposal, 'content' | 'client_email' | 'date_of_call'>) {
   if (!p.content) return ['Generate the proposal first.'];
   const found: string[] = [];
+  // Older drafts could be saved without these
   if (!p.client_email) found.push('Add the client email.');
+  if (!p.date_of_call) found.push('Add the date of the call.');
   for (const key of SECTION_KEYS) {
     if (!p.content[key].trim()) found.push(`${SECTIONS[key]} is empty.`);
     else if (hasMarker(p.content[key])) found.push(`${SECTIONS[key]} still has something to be confirmed.`);
   }
   return found;
+}
+
+/** Text or a PDF that Claude can be given, or an error that says what is wrong with it. */
+function checked({ name, text, file }: Upload): Material {
+  if (file && /\.pdf$/i.test(name)) {
+    if (file.subarray(0, 5).toString('latin1') !== '%PDF-') throw new UnsupportedMediaTypeException(`${name} is not a valid PDF.`);
+    return { name, pdf: file };
+  }
+  text ??= readText(name, file!);
+  if (!text.trim()) throw new UnprocessableEntityException(`${name} is empty.`);
+  if (text.length > MAX_TEXT) throw new UnprocessableEntityException(`${name} is too long. Keep text under 200,000 characters.`);
+  return { name, text };
 }
 
 function readText(name: string, bytes: Buffer) {

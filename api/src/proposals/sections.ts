@@ -22,8 +22,8 @@ export const INTAKE_FIELDS = [
   'client_name', 'client_email', 'company_name', 'date_of_call', 'salesperson_name', 'client_needs_summary',
   'project_scope', 'goals_and_objectives', 'recommended_services', 'proposed_timeline', 'estimated_pricing',
 ] as const;
-/** The boxes that can state a price. A number in a name, an email or the call date is not one. */
-const FACT_FIELDS = [
+/** What they told us and what we offer: the boxes a file can fill, and the ones that can state a price. A number in a name, an email or the call date is not one. */
+export const FACT_FIELDS = [
   'client_needs_summary', 'project_scope', 'goals_and_objectives', 'recommended_services', 'proposed_timeline', 'estimated_pricing',
 ] as const;
 export type Intake = Record<(typeof INTAKE_FIELDS)[number], string | null>;
@@ -70,6 +70,10 @@ const MONEY = new RegExp(
 );
 const NUMBER = new RegExp(DIGITS + UNIT, 'gi');
 
+// In "$18-24k" the k belongs to both numbers: read it as "$18k-24k".
+const SHARED_UNIT = /(?<![\d,.])(\d{1,3}(?:\.\d+)?)(\s?(?:-|–|to)\s?[$€£₦]?\d+(?:\.\d+)?\s?(k|m|thousand|million)\b)/gi;
+const eachWithUnit = (text: string) => text.replace(SHARED_UNIT, '$1$3$2');
+
 const amount = (digits: string, unit?: string) => {
   const scale = !unit ? 1 : /^(k|thousand)$/i.test(unit) ? 1_000 : 1_000_000;
   return Math.round(Number(digits.replaceAll(',', '')) * scale * 100) / 100;
@@ -78,12 +82,12 @@ const amount = (digits: string, unit?: string) => {
 /** Money figures in the draft that appear nowhere in what the salesperson supplied. */
 export function unmatchedFigures(content: Content, sources: string[]) {
   const known = new Set<number>();
-  for (const [, digits, unit] of sources.join('\n').matchAll(NUMBER)) {
+  for (const [, digits, unit] of eachWithUnit(sources.join('\n')).matchAll(NUMBER)) {
     known.add(amount(digits, unit));
   }
   const found: { section: SectionKey; figure: string }[] = [];
   for (const section of SECTION_KEYS) {
-    for (const [figure, d1, u1, d2, u2] of content[section].matchAll(MONEY)) {
+    for (const [figure, d1, u1, d2, u2] of eachWithUnit(content[section]).matchAll(MONEY)) {
       if (!known.has(amount(d1 ?? d2, u1 ?? u2))) found.push({ section, figure: figure.trim() });
     }
   }

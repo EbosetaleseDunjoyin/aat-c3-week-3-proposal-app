@@ -3,12 +3,26 @@ import { expect, type Page, test } from '@playwright/test';
 const shot = (page: Page, name: string) =>
   process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }) : undefined;
 
+/** Nothing sticks out sideways, for the page and for what is on it. A card that cuts its content off would hide it from the first check alone. */
+async function fits(page: Page) {
+  const wide = await page.evaluate(() => {
+    const width = document.documentElement.clientWidth;
+    const scrolls = (el: Element | null): boolean => !!el && (/auto|scroll/.test(getComputedStyle(el).overflowX) || scrolls(el.parentElement));
+    return [...document.querySelectorAll('body *')]
+      .filter((el) => el.getBoundingClientRect().right > width + 1 && !scrolls(el.parentElement))
+      .map((el) => `${el.tagName} ${el.textContent?.slice(0, 40)}`)
+      .concat(document.documentElement.scrollWidth > width ? ['the page scrolls sideways'] : []);
+  });
+  expect(wide).toEqual([]);
+}
+
+/** The API allows 10 sign-ins per account in 15 minutes, so the tests share them out: only use ada where an admin is needed. */
 async function signIn(page: Page, who: string) {
   await page.goto('/login');
   await page.getByLabel('Email').fill(`${who}@koya.example`);
-  await page.getByLabel('Password').fill('preview');
+  await page.getByLabel('Password', { exact: true }).fill('preview');
   await page.getByRole('button', { name: 'Sign in' }).click();
-  await expect(page.getByRole('heading', { name: 'Proposals' })).toBeVisible();
+  await expect(page.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
 }
 const as = async (browser: import('@playwright/test').Browser, who: string) => {
   const page = await (await browser.newContext()).newPage();
@@ -16,12 +30,17 @@ const as = async (browser: import('@playwright/test').Browser, who: string) => {
   return page;
 };
 
+async function choose(page: Page, label: string, option: string) {
+  await page.getByLabel(label, { exact: true }).click();
+  await page.getByRole('option', { name: option }).click();
+}
+
 async function newProposal(page: Page, company: string, extra: Record<string, string> = {}) {
   await page.getByRole('link', { name: 'New proposal' }).click();
   const fields: Record<string, string> = {
-    'Client contact': 'Amara Obi',
+    'Client name': 'Amara Obi',
     Company: company,
-    'Client email': 'amara@lumen.example',
+    'Client email': `amara@${company.split(/\W/)[0].toLowerCase()}.example`, // one client and call date is one proposal
     'Date of call': '2026-12-20',
     'What the client needs': 'New clinical staff wait about three weeks for access to the systems they need.',
     'Project scope': 'An onboarding portal with one request form, and a status page for managers.',
@@ -55,6 +74,7 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await sam.getByRole('button', { name: 'Edit Timeline' }).click();
   await sam.getByLabel('Timeline text').fill('We expect this to take 8 weeks.');
   await sam.getByRole('button', { name: 'Save section' }).click();
+  await expect(sam.getByRole('button', { name: 'Edit Timeline' })).toBeVisible(); // saved, not only typed
   await expect(sam.getByText('We expect this to take 8 weeks.')).toBeVisible();
   await sam.getByRole('button', { name: 'Edit Pricing' }).click();
   await sam.getByLabel('Pricing text').fill('The estimated cost is ₦4,500,000.');
@@ -106,6 +126,9 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await expect(client.getByText('₦4,500,000')).toBeVisible();
   await expect(client.getByText(/Edit|Rewrite|Activity/)).toHaveCount(0);
   await shot(client, '6-client');
+  await client.setViewportSize({ width: 360, height: 740 });
+  await fits(client);
+  await shot(client, '6-client-phone');
   const pdf = await client.request.get((await client.getByRole('link', { name: 'Open as PDF' }).getAttribute('href'))!);
   expect((await pdf.body()).subarray(0, 5).toString()).toBe('%PDF-');
   expect((await client.goto('/p/not-a-real-link'))!.status()).toBe(404);
@@ -122,7 +145,7 @@ test('an admin approves their own, and a failed email is clear and recoverable',
   await expect(ada.getByText('Self-approved by an admin')).toBeVisible();
   await shot(ada, '7-failed');
   await ada.setViewportSize({ width: 390, height: 800 });
-  expect(await ada.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390);
+  await fits(ada);
   await shot(ada, '9-phone');
   await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
   await expect(ada.getByText('Delivery problem')).toBeVisible();
@@ -174,6 +197,45 @@ test('text that is not saved is never lost or left out of a submission', async (
   await expect(sam.getByText(/It goes to new@northwind.example/)).toBeVisible();
 });
 
+test('saving twice in a row is not taken for someone else, but someone else still is', async ({ browser }) => {
+  const sam = await as(browser, 'sam');
+  await newProposal(sam, 'Quickstep Clinics', { Timeline: '6 weeks', Pricing: '$8,000' });
+  await sam.getByRole('button', { name: 'Write the proposal' }).click();
+  const part = (name: string) => sam.getByRole('region', { name, exact: true });
+  const type = async (name: string, text: string) => {
+    await sam.getByRole('button', { name: `Edit ${name}` }).click();
+    await sam.getByLabel(`${name} text`).fill(text);
+  };
+  const conflict = sam.getByText(/Someone changed this proposal/);
+  await sam.route('**/sections/timeline', async (route) => { // a slow connection
+    await new Promise((r) => setTimeout(r, 700));
+    await route.continue();
+  });
+
+  await type('Timeline', 'We expect 7 weeks.');
+  await type('Pricing', 'The price is $8,000, paid at launch.');
+  await part('Timeline').getByRole('button', { name: 'Save section' }).click();
+  await part('Pricing').getByRole('button', { name: 'Save section' }).click();
+  for (const name of ['Timeline', 'Pricing']) await expect(sam.getByRole('button', { name: `Edit ${name}` })).toBeVisible();
+  await expect(conflict).toHaveCount(0);
+  await sam.reload();
+  await expect(sam.getByText('We expect 7 weeks.')).toBeVisible();
+  await expect(sam.getByText('The price is $8,000, paid at launch.')).toBeVisible();
+
+  const ada = await as(browser, 'ada');
+  await ada.goto(sam.url());
+  await ada.getByRole('button', { name: 'Edit Introduction' }).click();
+  await ada.getByLabel('Introduction text').fill('Changed by Ada.');
+  await ada.getByRole('button', { name: 'Save section' }).click();
+  await expect(ada.getByRole('button', { name: 'Edit Introduction' })).toBeVisible();
+  await type('Timeline', 'We expect 8 weeks.');
+  await type('Pricing', 'The price is $9,000.');
+  await part('Timeline').getByRole('button', { name: 'Save section' }).click();
+  await part('Pricing').getByRole('button', { name: 'Save section' }).click();
+  await expect(conflict).toHaveCount(2);
+  await expect(sam.getByLabel('Pricing text')).toHaveValue('The price is $9,000.');
+});
+
 test('roles: only admins see Team, and a wrong password is explained', async ({ browser, page }) => {
   const sue = await as(browser, 'sue');
   await expect(sue.getByRole('link', { name: 'Team' })).toHaveCount(0);
@@ -184,26 +246,38 @@ test('roles: only admins see Team, and a wrong password is explained', async ({ 
   await shot(ada, '8-team');
 
   // Someone who leaves loses access at once
-  await ada.getByLabel('Role for Sue').selectOption('removed');
+  await choose(ada, 'Role for Sue', 'removed');
   await expect(ada.getByText(/is now removed/)).toBeVisible();
   await sue.reload();
   await expect(sue.getByRole('alert').filter({ hasText: 'Your access has been removed' })).toBeVisible();
-  await ada.getByLabel('Role for Sue').selectOption('salesperson');
+  await choose(ada, 'Role for Sue', 'salesperson');
   await expect(ada.getByText(/is now salesperson/)).toBeVisible();
 
   await page.goto('/');
   await expect(page).toHaveURL(/login/);
   await page.getByLabel('Email').fill('sam@koya.example');
-  await page.getByLabel('Password').fill('wrong');
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  const password = page.getByLabel('Password', { exact: true });
+  await password.fill('wrong');
+  await expect(password).toHaveAttribute('type', 'password');
+  await page.getByRole('button', { name: 'Show password' }).click();
+  await expect(password).toHaveAttribute('type', 'text');
+  await expect(password).toHaveAttribute('spellcheck', 'false'); // some spelling checkers send what they check to a server
+  await expect(password).toHaveValue('wrong');
+  await shot(page, '19-password-shown');
+  await page.getByRole('button', { name: 'Hide password' }).click();
+  await expect(password).toHaveAttribute('type', 'password');
+  await page.getByRole('button', { name: 'Show password' }).click();
+  await password.press('Enter'); // signs in, and does not press the eye
   await expect(page.getByRole('alert').filter({ hasText: 'do not match' })).toBeVisible();
+  await expect(password).toHaveAttribute('type', 'password'); // hidden again once it is sent
+  await expect(password).toHaveValue('wrong');
 });
 
 test('a session renews itself once, and signing out ends it in every tab', async ({ browser }) => {
   const sam = await as(browser, 'sam');
   const other = await sam.context().newPage();
   await other.goto('/');
-  await expect(other.getByRole('heading', { name: 'Proposals' })).toBeVisible();
+  await expect(other.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
 
   // An access token that has run out is swapped for a new one, by one request only
   let renewals = 0;
@@ -213,8 +287,8 @@ test('a session renews itself once, and signing out ends it in every tab', async
     localStorage.setItem('koya-session', JSON.stringify({ ...session, access_token: 'expired', expires_at: 0 }));
   });
   await Promise.all([sam.reload(), other.reload()]);
-  await expect(sam.getByRole('heading', { name: 'Proposals' })).toBeVisible();
-  await expect(other.getByRole('heading', { name: 'Proposals' })).toBeVisible();
+  await expect(sam.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
+  await expect(other.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
   expect(renewals).toBe(1);
 
   await sam.getByRole('button', { name: 'Sign out' }).click();
@@ -228,12 +302,26 @@ test('a session renews itself once, and signing out ends it in every tab', async
   await expect(sam).toHaveURL(/login/);
 });
 
-test('a lost answer does not create a second proposal, and a shared client is pointed out', async ({ browser }) => {
+test('the same proposal is not added twice, by hand or by a lost answer, and a shared client is pointed out', async ({ browser }) => {
   const ada = await as(browser, 'ada'); // not Sue, who loses access for a moment in another test
   await newProposal(ada, 'Harbour Foods', { 'Client email': 'kemi@harbour.example' });
 
-  // The API saves Sam's proposal, but the answer never arrives, so Sam saves again
+  // Sam types in the call that Ada has already saved. Sam may not open hers, so there is a name to ask and no link
   const sam = await as(browser, 'sam');
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  await sam.getByLabel('Client name').fill('Kemi Ade');
+  await sam.getByLabel('Company', { exact: true }).fill('Harbour Group');
+  await sam.getByLabel('Client email').fill('Kemi@harbour.example');
+  await sam.getByLabel('Date of call').fill('2026-12-20');
+  await sam.getByLabel('Project scope').fill('A stock app.');
+  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await expect(sam.getByText('There is already a proposal for this client and call date: Harbour Foods, by Ada. It is a draft.')).toBeVisible();
+  await expect(sam.getByRole('link', { name: /Open/ })).toHaveCount(0);
+  await expect(sam.getByLabel('Project scope')).toHaveValue('A stock app.'); // nothing typed is lost
+  await shot(sam, '18-repeat');
+
+  // It was another call. The API saves the proposal, but the answer never arrives, so Sam saves again
+  await sam.getByLabel('Date of call').fill('2026-12-21');
   let lost = false;
   await sam.route('**/proposals', async (route) => {
     if (lost || route.request().method() !== 'POST') return route.continue();
@@ -241,10 +329,6 @@ test('a lost answer does not create a second proposal, and a shared client is po
     await route.fetch();
     await route.abort();
   });
-  await sam.getByRole('link', { name: 'New proposal' }).click();
-  await sam.getByLabel('Client contact').fill('Kemi Ade');
-  await sam.getByLabel('Company', { exact: true }).fill('Harbour Group');
-  await sam.getByLabel('Client email').fill('Kemi@harbour.example');
   await sam.getByRole('button', { name: 'Save and continue' }).click();
   await expect(sam.getByText('The server could not be reached')).toBeVisible();
   await sam.getByRole('button', { name: 'Save and continue' }).click();
@@ -255,4 +339,328 @@ test('a lost answer does not create a second proposal, and a shared client is po
   await shot(sam, '13-same-client');
   await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
   await expect(sam.getByRole('link', { name: 'Harbour Group' })).toHaveCount(1);
+
+  // Sam's own can be opened to compare. A second one for the same call is still possible, when it is meant
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  for (const [label, value] of [['Client name', 'Kemi Ade'], ['Company', 'Harbour Group'], ['Client email', 'kemi@harbour.example'], ['Date of call', '2026-12-21']]) await sam.getByLabel(label, { exact: true }).fill(value);
+  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await expect(sam.getByRole('button', { name: 'Save it as a separate proposal' })).toBeVisible();
+  const again = sam.waitForResponse((r) => r.url().endsWith('/proposals') && r.request().method() === 'POST');
+  await sam.getByLabel('Client name').press('Enter'); // checks again, and does not count as asking for a separate one
+  expect((await again).status()).toBe(409);
+  const [first] = await Promise.all([sam.waitForEvent('popup'), sam.getByRole('link', { name: 'Open it in a new tab' }).click()]);
+  await expect(first.getByRole('heading', { name: 'Harbour Group', level: 1 })).toBeVisible();
+  await first.close();
+  await sam.setViewportSize({ width: 360, height: 740 });
+  await fits(sam);
+  await shot(sam, '18-repeat-phone');
+  await sam.getByRole('button', { name: 'Save it as a separate proposal' }).click();
+  await expect(sam.getByRole('heading', { name: 'Harbour Group', level: 1 })).toBeVisible();
+  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await expect(sam.getByRole('link', { name: 'Harbour Group' })).toHaveCount(2);
+});
+
+test('the list shows each stage with its count, and searching narrows both', async ({ browser }) => {
+  const ada = await as(browser, 'ada');
+  await newProposal(ada, 'Tamarind Logistics');
+  await ada.getByRole('link', { name: 'Back to proposals' }).click();
+  const link = ada.getByRole('link', { name: 'Tamarind Logistics' });
+  const stage = (name: string) => ada.getByRole('group', { name: 'Stage' }).getByRole('button', { name: new RegExp(`^\\d+ ${name}$`) });
+  await expect(link).toBeVisible();
+
+  await stage('Draft').click();
+  await expect(stage('Draft')).toHaveAttribute('aria-pressed', 'true');
+  await expect(link).toBeVisible();
+  await expect(stage('Draft')).toHaveText(`${await ada.locator('tbody tr').count()}Draft`);
+  await stage('Sent').click();
+  await expect(link).toHaveCount(0);
+
+  // The counts say where the matches are, even when the open stage has none
+  await ada.getByLabel('Search').fill('tamarind');
+  await expect(stage('Sent')).toHaveText('0Sent');
+  await expect(stage('Draft')).toHaveText('1Draft');
+  await stage('All').click();
+  await expect(link).toBeVisible();
+  await choose(ada, 'Client', 'Tamarind Logistics');
+  await choose(ada, 'Created by', 'Ada');
+  await expect(link).toBeVisible();
+
+  await shot(ada, '14-stages');
+});
+
+test('a PDF fills in the call details, without touching what was typed', async ({ browser }) => {
+  const sam = await as(browser, 'sam');
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  const choosePdf = (name: string, buffer = Buffer.from('%PDF-1.7 fake')) =>
+    sam.getByLabel('Choose a file').setInputFiles({ name, mimeType: 'application/pdf', buffer });
+
+  await choosePdf('huge.pdf', Buffer.alloc(4 * 1024 * 1024 + 1));
+  await expect(sam.getByText(/huge.pdf is too large/)).toBeVisible();
+  await choosePdf('broken.pdf', Buffer.from('MZ'));
+  await expect(sam.getByText('broken.pdf is not a valid PDF.')).toBeVisible();
+  await choosePdf('menu.pdf');
+  await expect(sam.getByText(/Nothing about the client/)).toBeVisible();
+  await expect(sam.getByLabel('Project scope')).toHaveValue('');
+
+  await sam.getByLabel('Project scope').fill('My own words.');
+  await choosePdf('call.pdf');
+  await expect(sam.getByRole('button', { name: 'Save and continue' })).toBeDisabled(); // or the answer would arrive too late
+  await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
+  await expect(sam.getByLabel('Pricing')).toHaveValue('$12,000');
+  await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
+  await expect(sam.getByText('Kept what you wrote in: Project scope.')).toBeVisible();
+  await expect(sam.getByText('Not in the file: Timeline.')).toBeVisible();
+  await shot(sam, '16-from-pdf');
+
+  await sam.getByLabel('Client name').fill('Bola Ade');
+  await sam.getByLabel('Company', { exact: true }).fill('Swift Couriers');
+  await sam.getByLabel('Client email').fill('bola@swift.example');
+  await sam.getByLabel('Date of call').fill('2026-12-20');
+  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await expect(sam.getByRole('heading', { name: 'Swift Couriers', level: 1 })).toBeVisible();
+  await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
+  await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
+});
+
+test('going back from a new proposal asks first when something is typed', async ({ browser }) => {
+  const sam = await as(browser, 'sam');
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  await sam.getByRole('link', { name: 'Back to proposals' }).click(); // nothing typed, so no question
+  await expect(sam.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
+
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  await sam.getByLabel('Client name').fill('Amara Obi');
+  sam.once('dialog', (d) => d.dismiss());
+  await sam.getByRole('link', { name: 'Back to proposals' }).click();
+  await expect(sam.getByLabel('Client name')).toHaveValue('Amara Obi');
+  sam.once('dialog', (d) => d.accept());
+  await sam.getByRole('link', { name: 'Back to proposals' }).click();
+  await expect(sam.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
+});
+
+test('an admin adds someone with the role they picked', async ({ browser }) => {
+  const ada = await as(browser, 'ada');
+  await ada.getByRole('link', { name: 'Team' }).click();
+  await ada.getByLabel('Name', { exact: true }).fill('Tola Ade');
+  await ada.getByLabel('Email').fill('tola@koya.example');
+  await ada.getByLabel('First password').fill('a long password');
+  await choose(ada, 'Role', 'approver');
+  await ada.getByRole('button', { name: 'Add to team' }).click();
+  await expect(ada.getByText(/Tola Ade added/)).toBeVisible();
+  await expect(ada.getByLabel('Role for Tola Ade')).toHaveText('Approver');
+  // Empty again, role included, so the next person does not become an approver by accident
+  await expect(ada.getByLabel('Name', { exact: true })).toHaveValue('');
+  await expect(ada.getByLabel('Role', { exact: true })).toHaveText('Salesperson');
+});
+
+test('light, dark or the same as the computer, and the client always sees white paper', async ({ page }) => {
+  const dark = () => page.evaluate(() => document.documentElement.classList.contains('dark') && getComputedStyle(document.documentElement).colorScheme === 'dark');
+  const problems: string[] = [];
+  page.on('console', (m) => m.type() === 'error' && /hydrat|React error #4/i.test(m.text()) && problems.push(m.text()));
+  await page.emulateMedia({ colorScheme: 'dark' });
+  await signIn(page, 'sam');
+  expect(await dark()).toBe(true); // nothing chosen yet, so it follows the computer
+  await page.emulateMedia({ colorScheme: 'light' });
+  await expect.poll(dark).toBe(false);
+
+  await page.getByLabel('Theme').click();
+  const [button, menu] = [await page.getByLabel('Theme').boundingBox(), await page.getByRole('listbox').boundingBox()];
+  expect(menu!.y - button!.y - button!.height).toBeLessThan(12); // it opens right under its button
+  await page.getByRole('option', { name: 'Dark' }).click();
+  expect(await dark()).toBe(true);
+  await page.reload({ waitUntil: 'commit' });
+  await page.waitForFunction(() => document.body);
+  expect(await dark()).toBe(true); // before the page has drawn, so it never flashes white
+  await expect(page.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
+  await page.goto('/p/not-a-real-link');
+  expect(await dark()).toBe(false);
+
+  await page.goto('/');
+  await choose(page, 'Theme', 'Light');
+  await page.emulateMedia({ colorScheme: 'dark' });
+  expect(await dark()).toBe(false);
+  await choose(page, 'Theme', 'Same as computer');
+  expect(await dark()).toBe(true);
+  expect(problems).toEqual([]);
+});
+
+test('pages show the shape of what is coming while they load, not the word', async ({ browser }) => {
+  const page = await as(browser, 'ada');
+  await newProposal(page, 'Kestrel Logistics');
+  const proposal = page.url();
+  const shapes = page.locator('[data-slot=skeleton]');
+
+  /** Opens a page with one answer held back, looks at it, then lets the answer through. */
+  async function slow(url: string, answer: string, name: string, look: () => Promise<unknown> = async () => {}) {
+    let release = () => {};
+    const held = new Promise<void>((go) => { release = go; });
+    await page.route(answer, async (route) => {
+      if (route.request().resourceType() !== 'document') await held; // the proposal and its page end the same way
+      await route.continue();
+    });
+    await page.goto(url);
+    await expect(shapes.first()).toBeVisible();
+    await expect(page.getByRole('link', { name: /^Koya/ })).toBeVisible(); // the top bar does not wait
+    // Screen readers are told; nobody else sees the word
+    await expect(page.getByText(/loading/i)).toHaveCount(1);
+    await expect(page.getByText(/loading/i)).toHaveCSS('width', '1px');
+    await expect(page.getByRole('status').filter({ hasText: 'Loading' })).toHaveCount(1);
+    await look();
+    await shot(page, `16-${name}`);
+    await page.setViewportSize({ width: 360, height: 740 });
+    await fits(page);
+    await shot(page, `16-${name}-phone`);
+    await page.setViewportSize({ width: 1280, height: 720 });
+    release();
+    await expect(shapes).toHaveCount(0);
+    await expect(page.getByText(/loading/i)).toHaveCount(0);
+    await page.unroute(answer);
+  }
+  const all = page.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /All/ });
+  await slow('/', '**/me', 'signing-in');
+  await slow('/', '**/proposals', 'list', async () => {
+    await expect(all.locator(shapes)).toBeVisible();
+    await expect(shapes.first()).toHaveCSS('animation-iteration-count', 'infinite');
+    // Someone who asked their computer for less movement gets still shapes, not flickering ones
+    await page.emulateMedia({ reducedMotion: 'reduce' });
+    await expect(shapes.first()).toHaveCSS('animation-iteration-count', '1');
+    await page.emulateMedia({ reducedMotion: null });
+  });
+  await expect(all).toHaveText(/^\d+All$/);
+  await slow(proposal, '**/me', 'proposal-signing-in');
+  await slow(proposal, '**/proposals/*-*', 'proposal');
+  await expect(page.getByRole('heading', { name: 'Kestrel Logistics' })).toBeVisible();
+  await slow('/team', '**/users', 'team', () => expect(page.getByRole('region', { name: 'People' }).locator(shapes).first()).toBeVisible());
+
+  // A load that failed is over, so nothing keeps pulsing under the message
+  for (const [url, answer] of [['/', '**/proposals'], [proposal, '**/proposals/*-*'], ['/team', '**/users']]) {
+    await page.route(answer, (route) => (route.request().resourceType() === 'document' ? route.continue() : route.abort()));
+    await page.goto(url);
+    await expect(page.getByText('The server could not be reached.')).toBeVisible();
+    await expect(shapes).toHaveCount(0);
+    await page.unroute(answer);
+  }
+});
+
+test('required fields have a red asterisk, and no others do', async ({ page }) => {
+  const marked = () => page.locator('label > span:first-child').evaluateAll((spans) => spans
+    .map((el) => ({ text: el.textContent, after: getComputedStyle(el, '::after') }))
+    .filter(({ after }) => after.content.includes('*') && after.color === 'rgb(163, 39, 27)')
+    .map(({ text }) => text));
+  await page.goto('/login');
+  await expect(page.getByLabel('Email')).toBeVisible();
+  expect(await marked()).toEqual(['Email', 'Password']);
+  await signIn(page, 'ada');
+  await page.getByRole('link', { name: 'New proposal' }).click();
+  await expect(page.getByLabel('Client name')).toBeVisible();
+  expect(await marked()).toEqual(['Client name', 'Company', 'Client email', 'Date of call', 'Salesperson']);
+  await shot(page, '17-required');
+  await page.getByRole('link', { name: 'Team' }).click();
+  await expect(page.getByLabel('First password')).toBeVisible();
+  expect(await marked()).toEqual(['Name', 'Email', 'First password']);
+});
+
+test('every screen fits a small phone', async ({ browser }) => {
+  const ada = await (await browser.newContext({ viewport: { width: 360, height: 740 } })).newPage();
+  await ada.goto('/login');
+  await fits(ada);
+  await shot(ada, 'phone-1-login');
+  await signIn(ada, 'ada');
+  await ada.getByRole('link', { name: 'Team' }).click();
+  await expect(ada.getByLabel('Role for Ava')).toBeVisible();
+  await fits(ada);
+  await shot(ada, 'phone-2-team');
+  await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await ada.getByRole('link', { name: 'New proposal' }).click();
+  await expect(ada.getByRole('heading', { name: 'New proposal' })).toBeVisible();
+  await fits(ada);
+  await shot(ada, 'phone-3-new');
+  await ada.getByRole('link', { name: 'Back to proposals' }).click();
+
+  await newProposal(ada, 'Adebayo-Williamson International Logistics', { Timeline: '6 weeks', Pricing: '$8,000' });
+  await fits(ada);
+  await ada.getByRole('button', { name: 'Write the proposal' }).click();
+  await ada.getByRole('button', { name: 'Edit Pricing' }).click();
+  await expect(ada.getByLabel('Pricing text')).toBeVisible();
+  await fits(ada);
+  await ada.getByRole('button', { name: 'Cancel' }).click();
+  await shot(ada, 'phone-4-draft');
+  await ada.getByRole('button', { name: 'Submit for approval' }).click();
+  await ada.getByRole('button', { name: 'Request changes' }).click();
+  await expect(ada.getByRole('dialog').getByRole('button', { name: 'Request changes' })).toBeInViewport({ ratio: 1 });
+  await ada.getByRole('button', { name: 'Cancel' }).click();
+  await ada.getByRole('button', { name: 'Approve and send' }).click();
+  await expect(ada.getByRole('dialog').getByText('amara@adebayo.example')).toBeInViewport({ ratio: 1 });
+  await expect(ada.getByRole('dialog').getByRole('button', { name: 'Approve and send' })).toBeInViewport({ ratio: 1 });
+  await fits(ada);
+  if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/phone-5-approve.png` });
+  await ada.getByRole('button', { name: 'Cancel' }).click();
+  await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await expect(ada.getByRole('link', { name: 'Adebayo-Williamson' })).toBeVisible();
+  await fits(ada);
+  await shot(ada, 'phone-6-list');
+});
+
+test('the list is filtered by client, by who created it and by date', async ({ browser }) => {
+  const row = (id: number, company_name: string, owner_name: string, created_at: string) => ({
+    id: `00000000-0000-4000-8000-00000000000${id}`, company_name, client_name: 'Amara Obi', salesperson_name: 'Sam',
+    owner_id: owner_name, owner_name, status: 'draft', has_error: false, created_at, updated_at: '2026-12-28T09:00:00Z',
+  });
+  const page = await (await browser.newContext({ timezoneId: 'Africa/Lagos' })).newPage();
+  await page.route('**/proposals', (route) => route.fulfill({
+    headers: { 'Access-Control-Allow-Origin': '*' },
+    json: [
+      row(1, 'Lumen Health', 'Sam', '2026-12-20T23:30:00Z'), // already the 21st in Lagos
+      row(2, 'lumen health ', 'Sue', '2026-12-10T09:00:00Z'), // the same client, typed differently
+      row(3, 'Harbour Foods', 'Sue', '2026-11-02T09:00:00Z'),
+    ],
+  }));
+  await signIn(page, 'ada');
+  const rows = page.locator('tbody tr');
+  await expect(rows).toHaveCount(3);
+  await expect(rows.nth(1)).toContainText('Created by Sue'); // Sam is only the name on the document
+
+  await page.getByLabel('Client', { exact: true }).click();
+  await expect(page.getByRole('option')).toHaveCount(3); // all clients, Harbour Foods and one Lumen Health
+  await page.getByRole('option', { name: /lumen/i }).click();
+  await expect(rows).toHaveCount(2);
+  await choose(page, 'Created by', 'Sue');
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /Draft/ })).toHaveText('1Draft');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+  await expect(rows).toHaveCount(3);
+
+  // Both days count, as the person looking at the list sees them
+  await page.getByLabel('Created from').fill('2026-12-21');
+  await expect(rows).toHaveCount(1);
+  await expect(rows).toContainText('21 Dec 2026');
+  await page.getByLabel('Created from').fill('2026-11-02');
+  await page.getByLabel('Created to').fill('2026-12-20');
+  await expect(rows).toHaveCount(2);
+  await page.getByLabel('Created from').fill('2026-11-03');
+  await page.getByLabel('Created to').fill('2026-12-09');
+  await expect(page.getByText('No proposals match this.')).toBeVisible();
+  await page.getByRole('button', { name: 'Show all proposals' }).click();
+  await expect(rows).toHaveCount(3);
+  await expect(page.getByLabel('Created from')).toHaveValue('');
+
+  await choose(page, 'Created by', 'Sue');
+  await shot(page, '15-filters');
+  await page.setViewportSize({ width: 1024, height: 720 });
+  await fits(page);
+  await shot(page, '15-filters-1024');
+  await page.getByRole('button', { name: 'Clear filters' }).click();
+
+  // On a phone every stage is in view without scrolling sideways, and the filters stay folded until asked for
+  await page.setViewportSize({ width: 360, height: 740 });
+  for (const button of await page.getByRole('group', { name: 'Stage' }).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 });
+  await expect(page.getByLabel('Created from')).toBeHidden();
+  await fits(page);
+  await shot(page, '15-list-phone');
+  await page.getByRole('button', { name: 'Filters' }).click();
+  await page.getByLabel('Created from').fill('2026-12-01');
+  await expect(rows).toHaveCount(2);
+  await expect(page.getByRole('button', { name: 'Filters, 1 on' })).toBeVisible();
+  await fits(page);
+  await shot(page, '15-filters-phone');
 });

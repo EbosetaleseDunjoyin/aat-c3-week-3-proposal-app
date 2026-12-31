@@ -18,8 +18,13 @@ describe('generation (1)', () => {
     expect(p.salesperson_name).toBe('Sam');
     expect(t.writer.calls[0]).toMatchObject({ intake: { client_name: 'Amara Obi', estimated_pricing: '$12,000' } });
   });
-  it('needs a client, a company and something to write about', async () => {
-    await t.sam.post('/proposals', { client_name: ' ', company_name: 'X' }).expect(400);
+  it.each([['client_name', ' '], ['company_name', ''], ['client_email', ''], ['client_email', 'amara'], ['date_of_call', ''], ['date_of_call', null]])('needs a %s, and does not take %j', async (field, blank) => {
+    const { [field as 'client_name']: _, ...without } = INTAKE;
+    for (const body of [without, { ...INTAKE, [field]: blank }]) expect((await t.sam.post('/proposals', body).expect(400)).body.message).toContain(field);
+    const p = await t.proposal(t.sam, 'intake');
+    await t.sam.patch(`/proposals/${p.id}`, { version: p.version, [field]: blank }).expect(400);
+  });
+  it('needs something to write about', async () => {
     const p = await t.proposal(t.sam, 'intake', { client_name: 'A', company_name: 'B' });
     const { body } = await t.sam.post(`/proposals/${p.id}/generate`, { version: p.version }).expect(422);
     expect(body.message).toMatch(/needs, scope or .*material/i);
@@ -50,10 +55,11 @@ describe('missing information (2, 18)', () => {
     expect(body.content.pricing).toBe(CONTENT.pricing);
     expect(body.checks.unmatched_figures).toEqual([]);
   });
-  it('blocks submit without a client email', async () => {
-    const p = await t.proposal(t.sam, 'draft', { ...INTAKE, client_email: '' });
+  it('blocks submit for an older draft without a client email or a call date', async () => {
+    const p = await t.proposal(t.sam);
+    await t.pg.query("update proposals set client_email = '', date_of_call = null where id = $1", [p.id]); // from before both were required
     const { body } = await t.sam.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(422);
-    expect(body.message).toMatch(/client email/i);
+    expect(body.message).toMatch(/client email.*date of the call/i);
   });
   it('warns about a price nobody gave', async () => {
     t.writer.draft.content = { ...CONTENT, pricing: 'The estimated cost is $15,500.' };
@@ -119,13 +125,43 @@ describe('supporting material (3, 23)', () => {
   });
 });
 
+describe('filling in the call details from a file', () => {
+  const read = (name: string, bytes: Buffer, by = t.sam) =>
+    t.http().post('/proposals/read-file').set('Authorization', `Bearer good:${by.id}`).attach('file', bytes, name);
+
+  it('gives back what the file says for a person to check, and saves nothing', async () => {
+    const before = (await t.sam.get('/proposals')).body.length;
+    const stored = t.files.stored.size;
+    expect((await read('Résumé d’appel.pdf', Buffer.from('%PDF-1.7 fake')).expect(201)).body).toEqual(t.writer.found);
+    await read('notes.txt', Buffer.from('8 weeks')).expect(201);
+    expect(t.writer.reads).toEqual([{ name: 'Résumé d’appel.pdf', pdf: Buffer.from('%PDF-1.7 fake') }, { name: 'notes.txt', text: '8 weeks' }]);
+    expect((await t.sam.get('/proposals')).body).toHaveLength(before);
+    expect(t.files.stored.size).toBe(stored);
+  });
+  it('refuses files it cannot read, before paying for Claude', async () => {
+    expect((await read('plan.docx', Buffer.from('PK')).expect(415)).body.message).toMatch(/PDF, TXT or MD/);
+    await read('fake.pdf', Buffer.from('MZ not a pdf')).expect(415);
+    await read('binary.txt', Buffer.from([0xff, 0xfe, 0x00])).expect(415);
+    await read('empty.pdf', Buffer.alloc(0)).expect(400);
+    await read('blank.txt', Buffer.from('  \n')).expect(422);
+    await read('big.pdf', Buffer.alloc(4 * 1024 * 1024 + 1, 'x')).expect(413);
+    expect((await t.sam.post('/proposals/read-file', {}).expect(400)).body.message).toMatch(/Choose a file/);
+    expect(t.writer.reads).toEqual([]);
+  });
+  it('is only for people who write proposals, and says why it failed', async () => {
+    await read('notes.txt', Buffer.from('x'), t.ava).expect(403);
+    t.writer.error = new StepError('generation', 'Claude is busy right now. Try again in a minute.');
+    expect((await read('notes.txt', Buffer.from('x')).expect(502)).body.message).toMatch(/busy/);
+  });
+});
+
 describe('the same request sent twice', () => {
   const twice = async (path: string, body: object, key: string = randomUUID()) => {
     const once = () => t.http().post(path).set('Authorization', `Bearer good:${t.sam.id}`).set('Idempotency-Key', key).send(body);
     return [await once(), await once()];
   };
   it('creates one proposal, and logs it once', async () => {
-    const [first, second] = await twice('/proposals', INTAKE);
+    const [first, second] = await twice('/proposals', { ...INTAKE, client_email: 'once@once.example', company_name: 'Once' });
     expect([first.status, second.status]).toEqual([201, 201]);
     expect(second.body.id).toBe(first.body.id);
     expect(await t.events(first.body.id)).toHaveLength(1);
@@ -145,8 +181,30 @@ describe('the same request sent twice', () => {
   });
   it('never opens someone else’s proposal, and refuses a key that is not a UUID', async () => {
     const theirs = await t.proposal(t.sue, 'intake');
-    expect((await twice('/proposals', INTAKE, theirs.id)).map((r) => r.status)).toEqual([404, 404]);
+    expect((await twice('/proposals', { ...INTAKE, client_email: 'x@other.example', company_name: 'Other' }, theirs.id)).map((r) => r.status)).toEqual([404, 404]);
     expect((await twice('/proposals', INTAKE, 'abc'))[0].status).toBe(400);
+  });
+});
+
+describe('the same proposal added twice by hand', () => {
+  const zen = { ...INTAKE, client_email: 'zoe@zen.example', company_name: 'Zen Foods' };
+  const count = async () => (await t.ada.get('/proposals')).body.length;
+  it('is refused for the same client and call date, and says whose the first one is', async () => {
+    const first = (await t.sue.post('/proposals', zen).expect(201)).body;
+    const before = await count();
+    const { body } = await t.sam.post('/proposals', zen).expect(409);
+    expect(body).toEqual({ message: 'There is already a proposal for this client and call date: Zen Foods, by Sue. It is a draft.', existing: null }); // Sam may not open it
+    for (const who of [t.sue, t.ada]) expect((await who.post('/proposals', zen).expect(409)).body.existing).toBe(first.id);
+    // A client is an email address or a company name, however it is typed
+    await t.sam.post('/proposals', { ...zen, client_email: ' ZOE@zen.example ', company_name: 'Zen Group' }).expect(409);
+    await t.sam.post('/proposals', { ...zen, client_email: 'sales@zen.example', company_name: 'ZEN foods' }).expect(409);
+    expect(await count()).toBe(before);
+  });
+  it('is not confused with another call, another client, or a second proposal that someone asks for', async () => {
+    await t.sue.post('/proposals', { ...zen, date_of_call: '2026-12-21' }).expect(201);
+    await t.sue.post('/proposals', { ...zen, client_email: 'a@another.example', company_name: 'Another Foods' }).expect(201);
+    const { body } = await t.sam.post('/proposals', { ...zen, separate: true }).expect(201);
+    expect(body.same_client).toHaveLength(2); // so its owner and the approver still see it
   });
 });
 
@@ -159,12 +217,13 @@ describe('two people with the same client', () => {
     expect((await t.ava.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: null, owner_name: 'Sue' }]);
     expect((await t.ada.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: sues.id }]);
   });
-  it('goes by the company when there is no email yet, and never mixes up clients without one', async () => {
-    await t.proposal(t.sue, 'intake', { client_name: 'A', company_name: 'Zenith' });
-    const same = await t.proposal(t.sam, 'intake', { client_name: 'B', company_name: 'ZENITH' });
+  it('goes by the company too, and never mixes up older clients without an email', async () => {
+    const zenith = await t.proposal(t.sue, 'intake', { client_name: 'A', company_name: 'Zenith', client_email: 'a@zenith.example' });
+    const same = await t.proposal(t.sam, 'intake', { client_name: 'B', company_name: 'ZENITH', client_email: 'b@zenith.example' });
     expect(same.same_client).toHaveLength(1);
-    const other = await t.proposal(t.sam, 'intake', { client_name: 'A', company_name: 'Another' });
-    expect(other.same_client).toEqual([]);
+    const other = await t.proposal(t.sam, 'intake', { client_name: 'A', company_name: 'Unrelated', client_email: 'a@unrelated.example' });
+    await t.pg.query("update proposals set client_email = '' where id = any($1)", [[zenith.id, other.id]]);
+    expect((await t.sam.get(`/proposals/${other.id}`)).body.same_client).toEqual([]);
   });
 });
 
@@ -191,7 +250,9 @@ describe('the bill for Claude', () => {
     t.writer.calls = [];
     await t.sam.post(`/proposals/${p.id}/generate`, { version: p.version }).expect(429);
     await t.sam.post(`/proposals/${p.id}/sections/pricing/regenerate`, {}).expect(429);
+    await t.http().post('/proposals/read-file').set('Authorization', `Bearer good:${t.sam.id}`).attach('file', Buffer.from('x'), 'n.txt').expect(429);
     expect(t.writer.calls).toHaveLength(0);
+    expect(t.writer.reads).toHaveLength(0);
     await t.ada.post(`/proposals/${p.id}/sections/pricing/regenerate`, {}).expect(201);
     await t.pg.exec('delete from rate_limits');
   });

@@ -1,4 +1,4 @@
-export const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5';
+export const MODEL = process.env.CLAUDE_MODEL || 'claude-haiku-5-5';
 
 const REQUIRED = ['WEB_URL', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'ANTHROPIC_API_KEY'] as const;
 

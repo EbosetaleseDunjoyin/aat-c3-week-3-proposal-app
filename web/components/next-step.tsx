@@ -1,10 +1,18 @@
 'use client';
 import Link from 'next/link';
-import { useRef, useState } from 'react';
+import { useState } from 'react';
 import { api, errorText } from '@/lib/api';
 import { dateTime } from '@/lib/format';
 import { type Proposal, STATUS } from '@/lib/types';
+import { Field } from './field';
 import { useMe } from './me';
+import { Panel } from './panel';
+import { Problem } from './problem';
+import { Button } from './ui/button';
+import { Dialog, DialogContent, DialogDescription, DialogTitle } from './ui/dialog';
+import { Textarea } from './ui/textarea';
+
+const ACTIONS = 'flex flex-wrap gap-2';
 
 const STEP: Record<string, string> = {
   pdf: 'creating the PDF',
@@ -28,8 +36,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
   const [comment, setComment] = useState('');
-  const approval = useRef<HTMLDialogElement>(null);
-  const changes = useRef<HTMLDialogElement>(null);
+  const [asking, setAsking] = useState<'approval' | 'changes' | null>(null);
 
   const canWrite = me.permissions.includes('proposal.write');
   const canReview = me.permissions.includes('proposal.review') && (me.role === 'admin' || p.owner_id !== me.id);
@@ -43,30 +50,27 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
       await reload(); // the proposal may have moved on even though the request failed
       setError(errorText(e));
     } finally {
-      approval.current?.close();
-      changes.current?.close();
+      setAsking(null);
       setBusy('');
     }
   }
   const button = (name: string, label: string, path: string, body?: object, primary = false) => (
-    <button className={primary ? 'primary' : ''} disabled={!!busy} onClick={() => act(name, path, body)}>
+    <Button variant={primary ? 'default' : 'outline'} disabled={!!busy} onClick={() => act(name, path, body)}>
       {busy === name ? 'Working…' : label}
-    </button>
+    </Button>
   );
 
   return (
-    <section className="next" aria-labelledby="next-title">
-      <h2 id="next-title">{p.status === 'sent' ? 'Delivered' : 'Next step'}</h2>
-
+    <Panel id="next" title={p.status === 'sent' ? 'Delivered' : 'Next step'} className="max-lg:-order-1">
       {p.status !== 'sent' && p.same_client.length > 0 && (
-        <div role="note">
+        <div role="note" className="grid gap-2 rounded-lg bg-highlighter/25 dark:bg-highlighter/15 p-3">
           <p><strong>This client has other proposals.</strong> Check with their owners before this one goes out.</p>
-          <ul>
+          <ul className="grid list-disc gap-1 pl-5">
             {p.same_client.map((s) => {
               const what = `${s.company_name}, by ${s.owner_name}`;
               return (
                 <li key={s.id ?? s.owner_name + s.updated_at}>
-                  {s.id ? <Link href={`/proposals/${s.id}`}>{what}</Link> : what} ({STATUS[s.status].toLowerCase()}, {dateTime(s.updated_at)})
+                  {s.id ? <Link className="font-medium text-primary underline underline-offset-4" href={`/proposals/${s.id}`}>{what}</Link> : what} ({STATUS[s.status].toLowerCase()}, {dateTime(s.updated_at)})
                 </li>
               );
             })}
@@ -76,22 +80,22 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
 
       {(p.status === 'draft' || p.status === 'changes_requested') && (
         <>
-          {p.review_comment && <blockquote><strong>Changes requested:</strong> {p.review_comment}</blockquote>}
+          {p.review_comment && <blockquote className="rounded-lg bg-highlighter/25 dark:bg-highlighter/15 p-3 whitespace-pre-wrap"><strong>Changes requested:</strong> {p.review_comment}</blockquote>}
           {!p.content ? (
             <p>Check the call details, attach any supporting material, then write the proposal.</p>
           ) : p.checks.blockers.length ? (
             <>
               <p>Before this can go for approval:</p>
-              <ul>{p.checks.blockers.map((b) => <li key={b}>{b}</li>)}</ul>
+              <ul className="grid list-disc gap-1 pl-5">{p.checks.blockers.map((b) => <li key={b}>{b}</li>)}</ul>
             </>
           ) : (
             <p>Read it through, then send it to an approver. The text is locked while they review it.</p>
           )}
           {unsaved.length > 0 && <p role="status"><strong>Save or close {unsaved.join(' and ')} first</strong>, so nothing you typed is left out.</p>}
           {canWrite && p.content && (
-            <button className="primary" disabled={!!busy || p.checks.blockers.length > 0 || unsaved.length > 0} onClick={() => act('submit', 'submit', { version: p.version })}>
+            <Button disabled={!!busy || p.checks.blockers.length > 0 || unsaved.length > 0} onClick={() => act('submit', 'submit', { version: p.version })}>
               {busy === 'submit' ? 'Working…' : 'Submit for approval'}
-            </button>
+            </Button>
           )}
         </>
       )}
@@ -99,9 +103,9 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
       {p.status === 'pending_approval' && (canReview ? (
         <>
           <p>Approving sends this proposal to <strong>{p.client_email}</strong> straight away.</p>
-          <div className="actions">
-            <button className="primary" disabled={!!busy} onClick={() => approval.current?.showModal()}>Approve and send</button>
-            <button disabled={!!busy} onClick={() => changes.current?.showModal()}>Request changes</button>
+          <div className={ACTIONS}>
+            <Button disabled={!!busy} onClick={() => setAsking('approval')}>Approve and send</Button>
+            <Button variant="outline" disabled={!!busy} onClick={() => setAsking('changes')}>Request changes</Button>
           </div>
         </>
       ) : (
@@ -112,15 +116,15 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
         <>
           <p>Approved by {p.approved_by_name}, but not sent.</p>
           {p.last_error && (
-            <p className="error">It stopped while {STEP[p.last_error.step] ?? p.last_error.step}: {p.last_error.message}</p>
+            <p className="text-destructive">It stopped while {STEP[p.last_error.step] ?? p.last_error.step}: {p.last_error.message}</p>
           )}
           {canWrite && (
-            <div className="actions">
+            <div className={ACTIONS}>
               {button('send', 'Send again', 'send', undefined, true)}
               {button('reopen', 'Reopen for editing', 'reopen')}
             </div>
           )}
-          {canWrite && <p className="muted">Reopening clears the approval.</p>}
+          {canWrite && <p className="text-muted-foreground">Reopening clears the approval.</p>}
         </>
       )}
 
@@ -131,11 +135,11 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
               ? `It stopped while ${STEP[p.last_error.step] ?? p.last_error.step}, and the email may already have gone out. ${p.last_error.message}`
               : 'Sending now. If this does not change within five minutes, something interrupted it.'}
           </p>
-          <button className="quiet" onClick={reload}>Check again</button>
+          <Button variant="outline" onClick={reload}>Check again</Button>
           {canWrite && (
             <>
               <p>Look in the Sent folder of the Koya Gmail account for an email to {p.client_email}. Is it there?</p>
-              <div className="actions">
+              <div className={ACTIONS}>
                 {button('yes', 'Yes, it was sent', 'resolve-delivery', { outcome: 'sent' })}
                 {button('no', 'No, it was not sent', 'resolve-delivery', { outcome: 'not_sent' })}
               </div>
@@ -147,35 +151,40 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
       {p.status === 'sent' && (
         <p>
           Sent to {p.client_email} on {dateTime(p.sent_at!)}, approved by {p.approved_by_name}.{' '}
-          <a href={`/p/${p.share_token}`} target="_blank" rel="noreferrer">See what the client sees</a>
+          <a className="font-medium text-primary underline underline-offset-4" href={`/p/${p.share_token}`} target="_blank" rel="noreferrer">See what the client sees</a>
         </p>
       )}
-      {error && <p className="error" role="alert">{error}</p>}
+      <Problem>{error}</Problem>
 
-      <dialog ref={approval} aria-labelledby="approve-title">
-        <h2 id="approve-title">Send this to the client?</h2>
-        <p>This cannot be undone once the email leaves.</p>
-        <dl><dt>To</dt><dd>{p.email.to}</dd><dt>Subject</dt><dd>{p.email.subject}</dd></dl>
-        {/* Scrolls on its own, so the recipient and the buttons are always in view together */}
-        <pre tabIndex={0} aria-label="Email text">{p.email.text}</pre>
-        <div className="actions">
-          {button('approve', 'Approve and send', 'approve', { version: p.version }, true)}
-          <button disabled={!!busy} onClick={() => approval.current?.close()}>Cancel</button>
-        </div>
-      </dialog>
-      <dialog ref={changes} aria-labelledby="changes-title">
-        <form onSubmit={(e) => { e.preventDefault(); act('changes', 'request-changes', { version: p.version, comment }); }}>
-          <h2 id="changes-title">Request changes</h2>
-          <label className="field">
-            <span>What needs to change?</span>
-            <textarea required rows={5} maxLength={5000} value={comment} onChange={(e) => setComment(e.target.value)} />
-          </label>
-          <div className="actions">
-            <button className="primary" disabled={!!busy || !comment.trim()}>{busy === 'changes' ? 'Working…' : 'Request changes'}</button>
-            <button type="button" disabled={!!busy} onClick={() => changes.current?.close()}>Cancel</button>
+      <Dialog open={asking === 'approval'} onOpenChange={() => setAsking(null)}>
+        <DialogContent className="max-h-[calc(100dvh-2rem)] overflow-y-auto sm:max-w-xl">
+          <DialogTitle className="text-lg">Send this to the client?</DialogTitle>
+          <DialogDescription>This cannot be undone once the email leaves.</DialogDescription>
+          <dl className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1 [&>dd]:font-medium [&>dd]:wrap-anywhere [&>dt]:text-muted-foreground">
+            <dt>To</dt><dd>{p.email.to}</dd><dt>Subject</dt><dd>{p.email.subject}</dd>
+          </dl>
+          {/* Scrolls on its own, so the recipient and the buttons are always in view together */}
+          <pre tabIndex={0} aria-label="Email text" className="max-h-[34dvh] overflow-auto rounded-lg border bg-muted p-4 font-sans whitespace-pre-wrap wrap-anywhere">{p.email.text}</pre>
+          <div className={ACTIONS}>
+            {button('approve', 'Approve and send', 'approve', { version: p.version }, true)}
+            <Button variant="outline" disabled={!!busy} onClick={() => setAsking(null)}>Cancel</Button>
           </div>
-        </form>
-      </dialog>
-    </section>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={asking === 'changes'} onOpenChange={() => setAsking(null)}>
+        <DialogContent className="sm:max-w-xl" aria-describedby={undefined}>
+          <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); act('changes', 'request-changes', { version: p.version, comment }); }}>
+            <DialogTitle className="text-lg">Request changes</DialogTitle>
+            <Field label="What needs to change?">
+              <Textarea className="max-h-[40dvh] min-h-32" required rows={5} maxLength={5000} value={comment} onChange={(e) => setComment(e.target.value)} />
+            </Field>
+            <div className={ACTIONS}>
+              <Button disabled={!!busy || !comment.trim()}>{busy === 'changes' ? 'Working…' : 'Request changes'}</Button>
+              <Button type="button" variant="outline" disabled={!!busy} onClick={() => setAsking(null)}>Cancel</Button>
+            </div>
+          </form>
+        </DialogContent>
+      </Dialog>
+    </Panel>
   );
 }

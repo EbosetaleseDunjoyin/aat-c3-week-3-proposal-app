@@ -4,8 +4,8 @@
 
 **The path of a proposal**
 
-1. A **salesperson** enters the call details and attaches notes, a brief or an earlier proposal (PDF, TXT, MD or pasted text).
-2. **Claude Sonnet 5** writes seven sections: introduction, project scope, recommended approach, deliverables, timeline, pricing and next steps.
+1. A **salesperson** enters the call details, or lets Claude fill them in from a PDF, TXT or MD file and checks them. Then they attach notes, a brief or an earlier proposal (PDF, TXT, MD or pasted text).
+2. **Claude Haiku 5.5** writes seven sections: introduction, project scope, recommended approach, deliverables, timeline, pricing and next steps.
 3. The salesperson edits any section, or asks for a new version of one. A new version is only saved if they accept it.
 4. An **approver** approves it or sends it back with a comment. The text is locked while they review it.
 5. Approval creates the PDF, stores it, and emails the client a private link. The client can read the proposal there and open it as a PDF.
@@ -27,7 +27,9 @@
 
 **When something fails.** The proposal page names the step that failed (PDF, storage, email, log or record) and the reason. The approval is kept, and *Send again* repeats only the delivery. If the email may already have gone out, the app does not retry. It asks someone to check the Gmail Sent folder first. Server logs carry the same reference number that the user sees.
 
-**When two people have the same client.** A client is identified by their email address, or by company name while there is no email. If another proposal exists for that client, the salesperson and the approver see whose it is and its status before anything is sent. They can open it only if their role allows. It is a warning, not a block, because a second proposal can be right.
+**When someone adds the same proposal twice.** The client's email and the call date are required, and together they identify a proposal. If the same client (email or company name) already has a proposal from that call, the form stops, says whose it is and its status, and keeps what was typed. The salesperson can open the first one if their role allows, or choose *Save it as a separate proposal* when a second one is right.
+
+**When two people have the same client.** A client is identified by their email address or company name. If another proposal exists for that client, the salesperson and the approver see whose it is and its status before anything is sent. They can open it only if their role allows. It is a warning, not a block, because a second proposal can be right.
 
 **Limits against misuse.** In 15 minutes: 10 sign-in attempts per account and 30 per internet address. In an hour: 60 requests to Claude per person. After that the app says how long to wait.
 
@@ -37,6 +39,6 @@
 
 **Email is on hold.** Until Gmail is set up, approving a proposal saves the approval and the PDF, then stops at the email step and says so. *Send again* delivers it later.
 
-**Built with.** Next.js (web), NestJS (API), Supabase (database, sign-in, file storage), the Claude API, and Gmail for email.
+**Built with.** Next.js with shadcn/ui (web), NestJS (API), Supabase (database, sign-in, file storage), the Claude API, and Gmail for email.
 
 **Limits.** Five attachments per proposal, 4 MB each. No Word files, client signatures or alerts to approvers, who find waiting proposals in the register. The register shows the 200 most recent proposals.

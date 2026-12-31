@@ -39,7 +39,7 @@ Open http://localhost:3000 and sign in with the password `preview` as `sam@koya.
 |---|---|
 | `npm test` in `api/` | The whole API against an in-memory Postgres, with Claude, Gmail and storage made to fail on purpose |
 | `npm run test:e2e` in `web/` | The main journeys in a browser, in preview mode. First run `npx playwright install --only-shell chromium` |
-| `npm run test:live` in `api/` | Five real Claude calls. Needs `api/.env` and costs money |
+| `npm run test:live` in `api/` | Thirty-two tests with real Claude calls, good and bad. Needs `api/.env` and costs about $0.10 with Haiku 5.5 |
 
 ## Deploy to Vercel
 

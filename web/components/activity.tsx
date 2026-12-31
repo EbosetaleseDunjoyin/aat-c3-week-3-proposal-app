@@ -1,5 +1,6 @@
 import { dateTime } from '@/lib/format';
 import type { Proposal } from '@/lib/types';
+import { Panel } from './panel';
 
 const SAID: Record<string, string> = {
   create: 'Created',
@@ -31,21 +32,21 @@ const FAILED: Record<string, string> = {
 
 export function Activity({ events }: { events: Proposal['events'] }) {
   return (
-    <section aria-labelledby="activity-title">
-      <h2 id="activity-title">Activity</h2>
-      <ol className="activity">
+    <Panel id="activity" title="Activity" className="max-lg:order-1">
+      <ol className="grid">
         {events.map((e) => {
           const key = e.step ? `${e.action} ${e.step}` : e.action;
           const words = e.outcome === 'ok' ? SAID[key] : (FAILED[key] ?? FAILED[e.action]);
           return (
-            <li key={e.id} className={e.outcome}>
-              <strong>{words ?? key}</strong>
-              {e.detail && <span className="detail">{e.detail}</span>}
-              <span className="muted">{e.actor_name}, {dateTime(e.created_at)}</span>
+            <li key={e.id} data-ok={e.outcome === 'ok'} className="group relative grid border-l-2 pb-4 pl-4 last:border-transparent last:pb-0">
+              <span aria-hidden className="absolute top-1 -left-[0.4375rem] size-3 rounded-full border-2 border-card bg-destructive group-data-[ok=true]:bg-primary" />
+              <strong className="font-medium text-destructive group-data-[ok=true]:text-foreground">{words ?? key}</strong>
+              {e.detail && <span>{e.detail}</span>}
+              <span className="text-muted-foreground">{e.actor_name}, {dateTime(e.created_at)}</span>
             </li>
           );
         })}
       </ol>
-    </section>
+    </Panel>
   );
 }

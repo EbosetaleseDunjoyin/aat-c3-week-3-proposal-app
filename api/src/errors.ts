@@ -33,7 +33,8 @@ export class ErrorFilter implements ExceptionFilter {
     const res = host.switchToHttp().getResponse<Response>();
     if (error instanceof HttpException) {
       if (error instanceof TooMany) res.setHeader('Retry-After', error.retryAfter);
-      return res.status(error.getStatus()).json({ message: refusal(error.getStatus(), error.message) });
+      const { existing } = error.getResponse() as { existing?: string | null }; // the proposal that this one repeats
+      return res.status(error.getStatus()).json({ message: refusal(error.getStatus(), error.message), existing });
     }
     if (error instanceof ZodError) {
       const message = error.issues.map((i) => `${i.path.join('.') || 'request'}: ${i.message}`).join('; ');

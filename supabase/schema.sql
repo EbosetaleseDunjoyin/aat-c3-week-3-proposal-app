@@ -124,11 +124,12 @@ create or replace function can_see(p proposals, p_user uuid, p_role text) return
   select p_role = 'admin' or p.owner_id = p_user or (p_role = 'approver' and p.submitted_at is not null)
 $$;
 
--- shortcut: newest 200 only, add paging when the register outgrows that
+-- shortcut: newest 1000 only, because the web app filters what it gets. Filter and page here when the register outgrows that
 create or replace function list_proposals(p_user uuid, p_role text) returns jsonb language sql stable as $$
   select coalesce(jsonb_agg(r order by r.updated_at desc), '[]') from (
-    select p.id, p.client_name, p.company_name, p.salesperson_name, p.status, p.updated_at, p.sent_at, p.last_error is not null as has_error
-    from proposals p where can_see(p, p_user, p_role) order by p.updated_at desc limit 200
+    select p.id, p.owner_id, o.full_name as owner_name, p.client_name, p.company_name, p.salesperson_name, p.status,
+      p.created_at, p.updated_at, p.sent_at, p.last_error is not null as has_error
+    from proposals p join profiles o on o.user_id = p.owner_id where can_see(p, p_user, p_role) order by p.updated_at desc limit 1000
   ) r
 $$;
 
@@ -172,13 +173,25 @@ exception when others then
 end $$;
 
 -- p_set is {column: value}, for the columns to save. The API picks the id, so sending the same request twice creates one proposal.
+-- Another proposal for the same client and call date is most likely this one, typed in again. It is refused with KDUP1 and what
+-- was found, unless p_set has "separate". shortcut: two people saving in the same instant both succeed, and same_client tells them.
 create or replace function create_proposal(p_actor uuid, p_set jsonb) returns uuid language plpgsql as $$
 declare
   new_id uuid;
+  found_one jsonb;
 begin
+  if not p_set ? 'separate' then
+    select jsonb_build_object('id', case when can_see(x, p_actor, me.role) then x.id end, 'owner_name', o.full_name, 'company_name', x.company_name, 'status', x.status)
+    into found_one
+    from proposals x join profiles o on o.user_id = x.owner_id join profiles me on me.user_id = p_actor
+    where x.id <> (p_set ->> 'id')::uuid and x.date_of_call = (p_set ->> 'date_of_call')::date
+      and (x.client_email = p_set ->> 'client_email' or lower(x.company_name) = lower(p_set ->> 'company_name'))
+    order by can_see(x, p_actor, me.role) desc, x.created_at limit 1;
+    if found_one is not null then raise exception using errcode = 'KDUP1', message = found_one::text; end if;
+  end if;
   execute (
     select format('insert into proposals (%1$s) select %1$s from jsonb_populate_record(null::proposals, $1) on conflict (id) do nothing returning id', string_agg(quote_ident(k), ', '))
-    from jsonb_object_keys(p_set) k
+    from jsonb_object_keys(p_set - 'separate') k
   ) into new_id using p_set;
   if new_id is not null then perform log_events(new_id, p_actor, '[{"action": "create"}]'); end if;
   return (p_set ->> 'id')::uuid;

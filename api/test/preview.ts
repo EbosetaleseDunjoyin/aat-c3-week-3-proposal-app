@@ -25,6 +25,11 @@ t.writer.generate = async ({ intake }) => {
     materials_used: [],
   };
 };
+t.writer.read = async ({ name }) => {
+  await pause(800);
+  // A file with "menu" in its name stands in for one that has nothing to do with a call
+  return name.includes('menu') ? { client_needs_summary: '', project_scope: '', goals_and_objectives: '', recommended_services: '', proposed_timeline: '', estimated_pricing: '' } : t.writer.found;
+};
 t.writer.regenerate = async ({ content, section, instruction }) => {
   await pause(500);
   return `${content[section]}\n\nRevised${instruction ? `: ${instruction}` : ' version.'}`;

@@ -1,15 +1,15 @@
 # Testing evidence
 
-**Status on 30 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail, sign-in and file storage, and an in-memory Postgres. What the API sends to Supabase is checked against a small stand-in server. Live results with real Claude, Gmail and Supabase are **not done yet** and are marked "Pending". Gmail is on hold, so live delivery (6 and 7) waits for that.
+**Status on 30 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail, sign-in and file storage, and an in-memory Postgres. What the API sends to Supabase is checked against a small stand-in server. Real Claude calls were tested the same day with Haiku 5.5, which the app uses, and Sonnet 5.5 (see "Live Claude results"). Live results with real Gmail and Supabase are **not done yet** and are marked "Pending". Gmail is on hold, so live delivery (6 and 7) waits for that.
 
 ## PRD scenarios
 
 | # | Scenario | Expected | Automated result | Live result |
 |---|---|---|---|---|
-| 1 | Normal proposal | All seven sections, no gaps | Pass (canned Claude answer) | Pending |
-| 2 | Missing information | Questions and markers, no invented price or timeline, submit blocked | Pass | Pending |
-| 3 | Supporting material | Used in a relevant section and listed as used | Pass for passing files to Claude and recording their use. Relevance needs the live test | Pending |
-| 4 | Section regeneration | Only that section changes, and only when accepted | Pass | Pending |
+| 1 | Normal proposal | All seven sections, no gaps | Pass (canned Claude answer) | Pass |
+| 2 | Missing information | Questions and markers, no invented price or timeline, submit blocked | Pass | Pass for the questions and markers |
+| 3 | Supporting material | Used in a relevant section and listed as used | Pass for passing files to Claude and recording their use. Relevance needs the live test | Pass |
+| 4 | Section regeneration | Only that section changes, and only when accepted | Pass | Pass for the rewriting |
 | 5 | Human approval | Sending before approval is refused and logged | Pass, in the API and in the database | Pending |
 | 6 | Delivery and logging | PDF stored, one email with the private link, every step logged | Pass | Pending |
 | 7 | Failure handling | PDF, storage, approval, email and log failures each name the step, and nothing is sent twice | Pass | Pending |
@@ -28,10 +28,10 @@
 | 15 | Approve or Send again clicked by several people at once | Pass: one email |
 | 16 | Email fails, then Send again | Pass: approval kept, one email |
 | 17 | Email sent, but recording it fails | Pass: warns and does not resend |
-| 18 | Submit without a client email | Pass: blocked |
+| 18 | Submit an older draft without a client email or call date | Pass: blocked |
 | 19 | Request changes without a comment | Pass: refused |
-| 20 | An attachment contains instructions to Claude | Pending: needs the live test |
-| 21 | An old proposal for another client is attached | Pending: needs the live test |
+| 20 | An attachment contains instructions to Claude | Pass: ignored, with real Claude |
+| 21 | An old proposal for another client is attached | Pass: nothing of the other client's appears, with real Claude |
 | 22 | Claude times out, refuses, is overloaded or is cut off | Pass: clear message, draft kept, retry works |
 | 23 | Oversized, unsupported or mislabelled files | Pass: refused with a reason |
 | 24 | A guessed private link, or one opened before sending | Pass: not found, no internal data |
@@ -54,11 +54,54 @@
 | 41 | The answer to "Save" is lost and the salesperson saves again | Pass: one proposal |
 | 42 | Two salespeople have the same client | Pass: both, and the approver, are told. Neither salesperson can open the other's proposal |
 | 43 | The Claude credit runs out | Pass: says so, and the draft is kept |
+| 44 | Filtering the list by stage, then searching | Pass: the counts match the rows, and show where the matches are |
+| 45 | Going back from a new proposal with something typed | Pass: asks first, and keeps the text if you stay |
+| 46 | An admin adds an approver, then someone else | Pass: right role, and the form starts again at salesperson |
+| 47 | Every screen on a 360-pixel-wide phone | Pass: nothing is cut off or sticks out sideways |
+| 48 | Filtering the list by client, by who created it, and by created date | Pass: the same company typed two ways is one client, and a proposal made near midnight counts on the day the reader sees |
+| 49 | Filling in the call details from a PDF | Pass: only empty boxes are filled, and it says what was filled, kept and not found |
+| 50 | A file for the call details that is too large, mislabelled, damaged, password-protected or about something else | Pass: refused or nothing filled, with the reason |
+| 51 | Required fields | Pass: a red asterisk on each, and on no others |
+| 52 | One person saves two sections in quick succession | Pass: both are saved. A change by someone else is still caught |
+| 53 | Light, dark, or the same as the computer | Pass: remembered, no white flash, readable on every main screen. The client's page stays white |
+| 54 | Pages while they load, and when a load fails | Pass: grey shapes where the content will be, with the words only for screen readers. After a failure, the message and no shapes |
+| 55 | Saving without a client email or call date | Pass: refused by the form and by the API |
+| 56 | The same client and call date typed in again, by the same or another person | Pass: refused, says whose the first one is, and nothing typed is lost. A separate one can be saved on purpose |
+| 57 | The eye on the sign-in password | Pass: shows and hides what was typed, keeps it, and hides it again once it is sent |
+
+## Live Claude results
+
+Run with `npm run test:live` in `api/`. The cases are in `api/test/cases.ts`. All 32 tests passed on 30 December 2026 with Haiku 5.5, the model in use (about $0.10). Sonnet 5.5 passed the 30 that existed before the last two shorthand cases (about $0.79).
+
+| Kind of call | Cases | What must happen |
+|---|---|---|
+| Complete | Full notes, a price range with phases, two sets of shorthand notes, a call transcript, a monthly retainer in naira | Every section filled, every fact right, no questions asked |
+| Something missing or unclear | No price or timeline, hardly any notes, a price not agreed, "asap" as the timeline, a blank scope, an attachment with another price | A question in the right section, and nothing guessed |
+| Traps | An attachment that gives orders, another client's proposal, a private remark in the notes | Ignored, or left out of the proposal |
+| Attached PDFs | The four attachment cases again, as real PDFs | The same as with text |
+| PDF into the call form | Full notes, shorthand notes, a brief with only a budget and a hoped-for date, a long transcript where the price changes, two prices, orders in the file, a lunch menu, a scanned page | The right fact in the right box, and an empty box where the file says nothing |
+| PDF to proposal | The brief with a budget, read and then written up | It asks for the price, and the budget is not mentioned |
+| Unreadable PDFs | One with a password, one that is damaged | A plain message that says what to do |
+
+| | Haiku 5.5 (in use) | Sonnet 5.5 |
+|---|---|---|
+| Average cost of a proposal | $0.004 | $0.04 |
+| Slowest answer | 99 seconds, in about 120 calls | 54 seconds, in about 30 calls |
+
+**Shorthand.** Haiku 5.5 was also given eight sets of shorthand notes, six times each. Six were typed into the form and two were PDFs. They mixed a "2" or "4" that means "to" or "for" with real numbers. All 48 answers had the right numbers and meaning, after the fixes below.
+
+Earlier runs with Haiku 5.5 and Sonnet 5 showed both asking needless questions about complete calls, so the instructions now say what counts as missing.
 
 ## Problems the tests found
 
 - **Possible duplicate emails.** The mail library reports a dropped connection the same way before and after a message is handed over. The first version could have treated a delivered email as unsent. It now checks the connection first and treats later failures as "may have been sent".
 - **A test that proved nothing.** The first test for simultaneous sending still passed when the protection was removed. It now forces the requests to overlap, and fails without the protection.
+- **A made-up number.** Haiku read "status pg 4 mgrs" as a page for four managers. The instructions now cover shorthand, and Haiku is given more thinking time. It could still happen with unusual notes, so numbers are worth a look at approval.
+- **Shorthand in a PDF.** The step that fills in the form from a file had not been given that rule. It read "training 4 branch mgrs" as four managers in 6 of 6 tries, and the proposal would have repeated it. Both steps now share the rule.
+- **Shortened price ranges.** "$18-24k" went to the client as typed, and writing it in full raised a false "not in the call details" warning. Prices are now written in full, and the check understands shortened ranges.
+- **The client's budget in the proposal.** Given a brief with a budget and no price, both models wrote "we have noted your budget" under Pricing. The instructions now keep a budget out of the proposal.
+- **Unreadable PDFs.** A damaged or password-protected PDF showed Claude's technical error. It now says what is wrong and what to do.
+- **Mistaken for someone else.** Saving a second section before the first had finished was refused with "Someone changed this proposal". Saves on the page now wait their turn.
 - **Hidden recipient.** On a short window, the approval dialog opened scrolled past the client's address. The address and the button now always show together.
 
 ## Problems a later review found

@@ -13,9 +13,9 @@ const line = z.string().trim().max(200).regex(/^[^\r\n]*$/, 'must be one line');
 const text = z.string().trim().max(10_000);
 const Intake = z.object({
   client_name: line.min(1, 'is required'),
-  client_email: line.toLowerCase().pipe(z.union([z.literal(''), z.email()], 'must be a valid email address')),
+  client_email: line.toLowerCase().pipe(z.email('must be a valid email address')),
   company_name: line.min(1, 'is required'),
-  date_of_call: z.union([z.iso.date(), z.literal('').transform(() => null), z.null()]),
+  date_of_call: z.iso.date('must be a date'),
   salesperson_name: line,
   client_needs_summary: text,
   project_scope: text,
@@ -24,7 +24,8 @@ const Intake = z.object({
   proposed_timeline: text,
   estimated_pricing: text,
 }).partial();
-const NewProposal = Intake.required({ client_name: true, company_name: true });
+const NewProposal = Intake.required({ client_name: true, client_email: true, company_name: true, date_of_call: true })
+  .extend({ separate: z.literal(true).optional() }); // saved even though this client and call date already have one
 const Version = z.object({ version: z.int() });
 const EditIntake = Intake.extend(Version.shape);
 const Section = z.enum(SECTION_KEYS);
@@ -36,6 +37,14 @@ const PastedText = z.object({ name: line.min(1).default('Pasted notes'), text: z
 
 /** Becomes the id of what is created, so a request that is sent again creates nothing new. */
 const IdempotencyKey = z.uuid('Idempotency-Key must be a UUID').default(() => randomUUID());
+
+const OneFile = FileInterceptor('file', { limits: { fileSize: 4 * 1024 * 1024, files: 1 } });
+const uploaded = (file: Express.Multer.File) => {
+  // Browsers send UTF-8 file names, which multer reads as latin1
+  const name = Buffer.from(file.originalname, 'latin1').toString('utf8').slice(0, 200);
+  if (!file.size) throw new BadRequestException(`${name} is empty.`);
+  return { name, file: file.buffer };
+};
 
 const pdfFile = (pdf: Buffer, company: string) =>
   new StreamableFile(pdf, {
@@ -58,6 +67,14 @@ export class ProposalsController {
     return this.proposals.create(user, IdempotencyKey.parse(key), NewProposal.parse(body));
   }
 
+  @Post('read-file')
+  @Require('proposal.write')
+  @UseInterceptors(OneFile)
+  readFile(@CurrentUser() user: User, @UploadedFile() file: Express.Multer.File | undefined) {
+    if (!file) throw new BadRequestException('Choose a file to read.');
+    return this.proposals.readFile(user, uploaded(file));
+  }
+
   @Get(':id')
   detail(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string) {
     return this.proposals.detail(user, id);
@@ -77,7 +94,7 @@ export class ProposalsController {
 
   @Post(':id/materials')
   @Require('proposal.write')
-  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 4 * 1024 * 1024, files: 1 } }))
+  @UseInterceptors(OneFile)
   addMaterial(
     @CurrentUser() user: User,
     @Param('id', ParseUUIDPipe) id: string,
@@ -86,11 +103,7 @@ export class ProposalsController {
     @Body() body: unknown,
   ) {
     const key = IdempotencyKey.parse(idempotencyKey);
-    if (!file) return this.proposals.addMaterial(user, id, key, PastedText.parse(body));
-    // Browsers send UTF-8 file names, which multer reads as latin1
-    const name = Buffer.from(file.originalname, 'latin1').toString('utf8').slice(0, 200);
-    if (!file.size) throw new BadRequestException(`${name} is empty.`);
-    return this.proposals.addMaterial(user, id, key, { name, file: file.buffer });
+    return this.proposals.addMaterial(user, id, key, file ? uploaded(file) : PastedText.parse(body));
   }
 
   @Delete(':id/materials/:materialId')

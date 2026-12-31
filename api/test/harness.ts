@@ -10,7 +10,7 @@ import type { Role } from '../src/auth/permissions.js';
 import { Db } from '../src/db.js';
 import { Files } from '../src/delivery/files.js';
 import { type Email, Mailer, MailError } from '../src/delivery/mailer.js';
-import { type Draft, type DraftInput, type SectionInput, Writer } from '../src/ai/writer.js';
+import { type Draft, type DraftInput, type Facts, type Material, type SectionInput, Writer } from '../src/ai/writer.js';
 import type { Content } from '../src/proposals/sections.js';
 
 export const CONTENT: Content = {
@@ -129,8 +129,18 @@ class FakeIdentity extends Identity {
 class FakeWriter extends Writer {
   draft: Draft = { content: CONTENT, gaps: [], materials_used: [] };
   section = 'The estimated cost is $12,000, paid in two parts.';
+  found: Facts = {
+    client_needs_summary: 'New staff wait three weeks for access.', project_scope: 'An onboarding portal.', goals_and_objectives: 'Three days.',
+    recommended_services: 'Portal build and training', proposed_timeline: '', estimated_pricing: '$12,000',
+  };
   error: Error | null = null;
   calls: (DraftInput | SectionInput)[] = [];
+  reads: Material[] = [];
+  async read(file: Material) {
+    this.reads.push(file);
+    if (this.error) throw this.error;
+    return this.found;
+  }
   async generate(input: DraftInput) {
     this.calls.push(input);
     if (this.error) throw this.error;
@@ -207,9 +217,9 @@ export async function start() {
   const ada = await user('Ada', 'admin');
   type Actor = typeof sam;
 
-  /** A proposal moved along the real endpoints to the given point. */
+  /** A proposal moved along the real endpoints to the given point. Most share a client and a call, so each is saved as a separate one. */
   const proposal = async (by: Actor, to: 'intake' | 'draft' | 'pending' = 'draft', intake: object = INTAKE) => {
-    let p = (await by.post('/proposals', intake).expect(201)).body;
+    let p = (await by.post('/proposals', { client_email: 'a@b.example', date_of_call: '2026-12-20', separate: true, ...intake }).expect(201)).body;
     if (to === 'intake') return p;
     p = (await by.post(`/proposals/${p.id}/generate`, { version: p.version }).expect(201)).body;
     if (to === 'draft') return p;
@@ -224,6 +234,7 @@ export async function start() {
     writer.error = null;
     writer.draft = { content: CONTENT, gaps: [], materials_used: [] };
     writer.calls = [];
+    writer.reads = [];
     files.failPut = false;
     mailer.error = null;
     mailer.sent = [];
