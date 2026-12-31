@@ -6,6 +6,11 @@ beforeAll(async () => void (t = await start()));
 beforeEach(() => t.reset());
 afterAll(() => t.stop());
 
+it('says it is running at the base address, without signing in', async () => {
+  const { body } = await t.http().get('/').expect(200);
+  expect(body).toEqual({ status: true, message: 'ok' });
+});
+
 describe('sign-in (12)', () => {
   it('refuses no token, a bad token, and a user without a role', async () => {
     await t.http().get('/me').expect(401);

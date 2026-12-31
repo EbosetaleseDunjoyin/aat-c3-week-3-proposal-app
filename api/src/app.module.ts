@@ -21,7 +21,7 @@ import { UsersController } from './users/users.controller.js';
 class HealthController {
   @Get()
   health() {
-    return { ok: true };
+    return { status: true, message: 'ok' };
   }
 }
 
