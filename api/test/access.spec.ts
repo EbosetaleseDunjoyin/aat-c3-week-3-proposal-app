@@ -17,6 +17,28 @@ describe('sign-in (12)', () => {
     expect(body).toMatchObject({ full_name: 'Ada', role: 'admin' });
     expect(body.permissions).toContain('user.manage');
   });
+  it('looks up the profile while the token is checked, and only believes the check', async () => {
+    const claims = (id: string) => `x.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.y`;
+    const me = (token: string) => t.http().get('/me').set('Authorization', `Bearer ${token}`);
+    const lookups = vi.spyOn(t.db, 'call');
+    const verify = vi.spyOn(t.identity, 'verify');
+    verify.mockImplementationOnce(async () => {
+      await vi.waitFor(() => expect(lookups).toHaveBeenCalled()); // never happens if the lookup waits for this
+      return t.ada.id;
+    });
+    expect((await me(claims(t.ada.id)).expect(200)).body.full_name).toBe('Ada');
+    expect(lookups).toHaveBeenCalledTimes(1);
+
+    verify.mockResolvedValueOnce(t.sam.id);
+    expect((await me(claims(t.ada.id)).expect(200)).body.full_name).toBe('Sam');
+    await me(claims(t.ada.id)).expect(401);
+    await me(claims('not an id')).expect(401);
+    vi.restoreAllMocks();
+  });
+  it('lets the browser remember that it may call, so it does not ask before every request', async () => {
+    const { headers } = await t.http().options('/proposals').set('Origin', 'https://proposals.example').set('Access-Control-Request-Method', 'GET');
+    expect(headers['access-control-max-age']).toBe('7200');
+  });
   it('signs in with an email and password, and the token opens your own profile', async () => {
     const { body } = await t.http().post('/auth/login').send({ email: 'sam@koya.example', password: 'preview' }).expect(200);
     const me = await t.http().get('/me').set('Authorization', `Bearer ${body.access_token}`).expect(200);
@@ -75,10 +97,10 @@ describe('proposal visibility (11)', () => {
     await t.sue.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: 'x' }).expect(404);
     expect((await t.sue.get('/proposals')).body.map((x: { id: string }) => x.id)).not.toContain(p.id);
   });
-  it('says who created each proposal and when, whoever is named as the salesperson', async () => {
-    const p = await t.proposal(t.sue, 'intake', { client_name: 'A', company_name: 'B', salesperson_name: 'Someone else' });
+  it('says who created each proposal and when, and the date of the call, whoever is named as the salesperson', async () => {
+    const p = await t.proposal(t.sue, 'intake', { client_name: 'A', company_name: 'B', salesperson_name: 'Someone else', date_of_call: '2026-12-18' });
     const row = (await t.ada.get('/proposals')).body.find((x: { id: string }) => x.id === p.id);
-    expect(row).toMatchObject({ owner_id: t.sue.id, owner_name: 'Sue', salesperson_name: 'Someone else' });
+    expect(row).toMatchObject({ owner_id: t.sue.id, owner_name: 'Sue', salesperson_name: 'Someone else', date_of_call: '2026-12-18' });
     expect(Date.now() - Date.parse(row.created_at)).toBeLessThan(60_000);
   });
   it('shows approvers a proposal only once it is submitted, and never lets them edit it', async () => {

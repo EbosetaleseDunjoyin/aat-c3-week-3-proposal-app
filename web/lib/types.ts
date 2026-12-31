@@ -53,6 +53,7 @@ export interface ProposalRow {
   client_name: string;
   company_name: string;
   salesperson_name: string;
+  date_of_call: string | null;
   status: Status;
   created_at: string;
   updated_at: string;
@@ -87,7 +88,8 @@ export interface Proposal extends Intake {
   }[];
   email: { to: string; subject: string; text: string };
   checks: {
-    blockers: string[];
+    /** at: the section or call detail to fix. Null when there is no proposal text yet. */
+    blockers: { at: SectionKey | keyof Intake | null; message: string }[];
     open_gaps: { section: SectionKey; question: string }[];
     unmatched_figures: { section: SectionKey; figure: string }[];
     unsourced_timeline: boolean;

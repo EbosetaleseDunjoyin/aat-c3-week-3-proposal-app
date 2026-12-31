@@ -67,12 +67,12 @@ export function Section({ proposal: p, section, editable, onSave, onUnsaved }: P
     });
 
   return (
-    <section aria-labelledby={`${section}-title`} aria-busy={busy} className="grid gap-3">
+    <section id={section} aria-labelledby={`${section}-title`} aria-busy={busy} className="grid gap-3">
       <div className="flex items-center justify-between gap-4">
         <h2 className="text-xl text-primary" id={`${section}-title`}>{title}</h2>
         {editable && mode === 'read' && (
           <div className="flex shrink-0">
-            <Button variant="ghost" size="sm" onClick={() => { setDraft(text); setMode('edit'); }} aria-label={`Edit ${title}`}>Edit</Button>
+            <Button id={`edit-${section}`} variant="ghost" size="sm" onClick={() => { setDraft(text); setMode('edit'); }} aria-label={`Edit ${title}`}>Edit</Button>
             <Button variant="ghost" size="sm" onClick={() => setMode('rewrite')} aria-label={`Rewrite ${title} with Claude`}>Rewrite</Button>
           </div>
         )}

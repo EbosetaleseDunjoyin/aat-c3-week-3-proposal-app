@@ -1,9 +1,9 @@
 'use client';
 import Link from 'next/link';
-import { useState } from 'react';
+import { Fragment, useState } from 'react';
 import { api, errorText } from '@/lib/api';
 import { dateTime } from '@/lib/format';
-import { type Proposal, STATUS } from '@/lib/types';
+import { type Intake, type Proposal, SECTION_KEYS, type SectionKey, SECTIONS, STATUS } from '@/lib/types';
 import { Field } from './field';
 import { useMe } from './me';
 import { Panel } from './panel';
@@ -28,10 +28,12 @@ interface Props {
   unsaved: string[];
   onChange: (p: Proposal) => void;
   reload: () => Promise<void>;
+  /** Opens a section or a call detail, to be fixed. */
+  onGo: (at: SectionKey | keyof Intake) => void;
 }
 
 /** What has to happen next, and the buttons for it. The API makes the same checks. */
-export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
+export function NextStep({ proposal: p, unsaved, onChange, reload, onGo }: Props) {
   const me = useMe();
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
@@ -60,6 +62,12 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
     </Button>
   );
 
+  const go = (at: SectionKey | keyof Intake, label: string) => (
+    <button type="button" className="rounded-sm text-left align-top font-medium text-primary underline underline-offset-4 outline-none focus-visible:ring-3 focus-visible:ring-ring/50" onClick={() => onGo(at)}>{label}</button>
+  );
+
+  const clientLink = <a className="font-medium text-primary underline underline-offset-4" href={`/p/${p.share_token}`} target="_blank" rel="noreferrer">See what the client sees</a>;
+
   return (
     <Panel id="next" title={p.status === 'sent' ? 'Delivered' : 'Next step'} className="max-lg:-order-1">
       {p.status !== 'sent' && p.same_client.length > 0 && (
@@ -86,12 +94,12 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
           ) : p.checks.blockers.length ? (
             <>
               <p>Before this can go for approval:</p>
-              <ul className="grid list-disc gap-1 pl-5">{p.checks.blockers.map((b) => <li key={b}>{b}</li>)}</ul>
+              <ul className="grid list-disc gap-1 pl-5">{p.checks.blockers.map((b) => <li key={b.message}>{b.at ? go(b.at, b.message) : b.message}</li>)}</ul>
             </>
           ) : (
             <p>Read it through, then send it to an approver. The text is locked while they review it.</p>
           )}
-          {unsaved.length > 0 && <p role="status"><strong>Save or close {unsaved.join(' and ')} first</strong>, so nothing you typed is left out.</p>}
+          {unsaved.length > 0 && <p role="status"><strong>Save or close {unsaved.map((what, i) => <Fragment key={what}>{i > 0 && ' and '}{go(SECTION_KEYS.find((k) => SECTIONS[k] === what) ?? 'client_name', what)}</Fragment>)} first</strong>, so nothing you typed is left out.</p>}
           {canWrite && p.content && (
             <Button disabled={!!busy || p.checks.blockers.length > 0 || unsaved.length > 0} onClick={() => act('submit', 'submit', { version: p.version })}>
               {busy === 'submit' ? 'Working…' : 'Submit for approval'}
@@ -115,6 +123,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
       {p.status === 'approved' && (
         <>
           <p>Approved by {p.approved_by_name}, but not sent.</p>
+          <p>The client’s link already works, so you can also send it to them yourself. {clientLink}</p>
           {p.last_error && (
             <p className="text-destructive">It stopped while {STEP[p.last_error.step] ?? p.last_error.step}: {p.last_error.message}</p>
           )}
@@ -124,7 +133,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
               {button('reopen', 'Reopen for editing', 'reopen')}
             </div>
           )}
-          {canWrite && <p className="text-muted-foreground">Reopening clears the approval.</p>}
+          {canWrite && <p className="text-muted-foreground">Reopening clears the approval and closes the client’s link.</p>}
         </>
       )}
 
@@ -151,7 +160,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload }: Props) {
       {p.status === 'sent' && (
         <p>
           Sent to {p.client_email} on {dateTime(p.sent_at!)}, approved by {p.approved_by_name}.{' '}
-          <a className="font-medium text-primary underline underline-offset-4" href={`/p/${p.share_token}`} target="_blank" rel="noreferrer">See what the client sees</a>
+          {clientLink}
         </p>
       )}
       <Problem>{error}</Problem>

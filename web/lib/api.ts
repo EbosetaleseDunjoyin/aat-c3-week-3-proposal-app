@@ -101,8 +101,20 @@ const call = async (method: string, path: string, body?: object) => send(method,
 
 const json = async <T>(method: string, path: string, body?: object): Promise<T> => (await call(method, path, body)).json();
 
+let ahead: { path: string; answer: Promise<unknown> } | null = null;
+
+/** Asks for a page's data before the page is there to ask. The page gets this answer when it does, once. */
+export function askAhead(path: string) {
+  ahead = { path, answer: json('GET', path) };
+  ahead.answer.catch(() => {}); // the page shows what went wrong
+}
+
 export const api = {
-  get: <T>(path: string) => json<T>('GET', path),
+  get: <T>(path: string) => {
+    const early = ahead?.path === path ? (ahead.answer as Promise<T>) : null;
+    ahead = null; // anything asked for after this has to be fresh
+    return early ?? json<T>('GET', path);
+  },
   post: <T>(path: string, body?: object) => json<T>('POST', path, body),
   put: <T>(path: string, body: object) => json<T>('PUT', path, body),
   patch: <T>(path: string, body: object) => json<T>('PATCH', path, body),

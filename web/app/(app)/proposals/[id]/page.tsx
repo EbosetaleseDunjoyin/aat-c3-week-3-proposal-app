@@ -15,7 +15,7 @@ import { Sheet } from '@/components/sheet';
 import { StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
 import { api, errorText } from '@/lib/api';
-import { type Proposal, SECTION_KEYS } from '@/lib/types';
+import { type Intake, type Proposal, SECTION_KEYS, type SectionKey } from '@/lib/types';
 
 const DETAILS = 'Call details';
 
@@ -62,6 +62,31 @@ export default function Workspace() {
   const editable = me.permissions.includes('proposal.write') && (p.status === 'draft' || p.status === 'changes_requested');
   const showDetails = !p.content || view === 'details';
 
+  /** Shows the call details or the proposal, unless the person wants to stay with what is not saved. */
+  function show(next: 'proposal' | 'details') {
+    if (next === 'proposal' && showDetails) {
+      if (unsaved.includes(DETAILS) && !confirm('Leave without saving the call details?')) return false;
+      markUnsaved(DETAILS, false);
+    }
+    setView(next);
+    return true;
+  }
+
+  function go(at: SectionKey | keyof Intake) {
+    const section = SECTION_KEYS.find((k) => k === at);
+    if (!show(section ? 'proposal' : 'details')) return;
+    // By the next frame the view that was asked for is on the page
+    requestAnimationFrame(() => {
+      const place = section ? document.getElementById(section) : document.getElementsByName(at)[0];
+      if (!place) return;
+      place.scrollIntoView();
+      // A closed section has an Edit button, unless this person may only read it. One with a suggestion has neither: they choose
+      const box = section ? place.querySelector<HTMLElement>('textarea, input') : place;
+      if (box) box.focus({ preventScroll: true });
+      else document.getElementById(`edit-${section}`)?.click();
+    });
+  }
+
   async function write() {
     if (p!.content && !confirm('Write the whole proposal again? This replaces every section, including your edits.')) return;
     setWriting(true);
@@ -97,11 +122,7 @@ export default function Workspace() {
           <StatusBadge status={p.status} />
           <div className="flex flex-wrap gap-2 sm:ml-auto">
             {p.content && (
-              <Button variant="outline" onClick={() => {
-                if (unsaved.includes(DETAILS) && !confirm('Leave without saving the call details?')) return;
-                markUnsaved(DETAILS, false);
-                setView(showDetails ? 'proposal' : 'details');
-              }}>
+              <Button variant="outline" onClick={() => show(showDetails ? 'proposal' : 'details')}>
                 {showDetails ? 'Back to the proposal' : 'Call details'}
               </Button>
             )}
@@ -146,8 +167,9 @@ export default function Workspace() {
             ))}
           </Sheet>
         )}
-        <aside className="grid gap-5 max-lg:contents">
-          <NextStep proposal={p} unsaved={unsaved} onChange={setP} reload={load} />
+        {/* Stays in view, so the next item to fix is one click away. The padding keeps the shadows whole, and the fade shows there is more below */}
+        <aside className="grid gap-5 max-lg:contents lg:sticky lg:top-18 lg:-m-2 lg:max-h-[calc(100dvh-5rem)] lg:overflow-y-auto lg:p-2 lg:pb-6 lg:mask-b-from-[calc(100%-1.5rem)]">
+          <NextStep proposal={p} unsaved={unsaved} onChange={setP} reload={load} onGo={go} />
           <Attachments proposal={p} editable={editable && !writing} onChange={setP} />
           <Activity events={p.events} />
         </aside>

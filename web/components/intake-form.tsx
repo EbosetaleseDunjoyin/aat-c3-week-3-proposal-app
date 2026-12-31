@@ -138,7 +138,7 @@ export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: P
           <div className="flex flex-wrap gap-2">
             {existing && <Button asChild variant="outline"><Link href={`/proposals/${existing}`} target="_blank">Open it in a new tab</Link></Button>}
             {/* Not a submit button: Enter would press it, as the first one in the form */}
-            <Button type="button" variant="outline" onClick={() => form.current!.reportValidity() && save(true)}>Save it as a separate proposal</Button>
+            <Button type="button" variant="outline" disabled={reading} onClick={() => form.current!.reportValidity() && save(true)}>Save it as a separate proposal</Button>
           </div>
         )}
         {!disabled && <Button disabled={reading} className="w-full sm:w-fit sm:justify-self-end">{busy ? 'Saving…' : action}</Button>}

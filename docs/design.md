@@ -73,7 +73,7 @@ Roles live in a `profiles` table, never in Supabase user metadata, which users c
 
 **Regenerating a section.** The salesperson adds an optional instruction. The new version appears beside the current one and nothing is saved until they accept it, so neither the section nor the rest can be lost.
 
-**Approve and send.** The button opens a confirmation showing the recipient address and the email text. Then: save approval → claim for sending (blocks double sends) → create PDF → store it → email the link → mark sent. Each step's result is logged by name. If the email went out but the final save failed, or the server died mid-send, the proposal stays in `sending` and asks the owner or an admin to check Gmail Sent, then mark it sent or retry. It never resends by itself.
+**Approve and send.** The button opens a confirmation showing the recipient address and the email text. Then: save approval → claim for sending (blocks double sends) → create PDF → store it → email the link → mark sent. Each step's result is logged by name. If the email went out but the final save failed, or the server died mid-send, the proposal stays in `sending` and asks the owner or an admin to check Gmail Sent, then mark it sent or retry. It never resends by itself. The client's link opens once the proposal is approved, so it can also be sent by hand if the email cannot go out. Reopening closes it.
 
 **Logging.** Each status change and its log entry are saved in one database transaction, so an approval or send cannot be recorded without its log line. Failures store the step, a readable message and any provider request ID.
 
@@ -149,7 +149,7 @@ Automated tests run the real NestJS app against an in-memory Postgres (PGlite), 
 | 21 | Past proposal for another client attached | Other client's name and prices do not appear |
 | 22 | Claude timeout, refusal or cut-off reply | Clear error, intake and earlier draft kept, retry works |
 | 23 | Oversized or unsupported file | Clear message, proposal unaffected |
-| 24 | Private link guessed, or opened before sending | 404; internal notes never in the response |
+| 24 | Private link guessed, or opened before approval | 404; internal notes never in the response |
 | 25 | ₦, long text and accented names in the PDF | Correct characters and page breaks |
 
 Cases 1–3, 20 and 21 depend on Claude's real behaviour, so `npm run test:live` also runs them against the real API. I expect well under $1 per run and will run it only a few times.

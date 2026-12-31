@@ -228,7 +228,7 @@ describe('failures name the step and stay safe (7, 16, 17)', () => {
 });
 
 describe('private link (24)', () => {
-  it('opens only after sending, and shows only what the client should see', async () => {
+  it('opens only after approval, and shows only what the client should see', async () => {
     const p = await t.proposal(t.sam, 'pending');
     await t.http().get(`/public/${p.share_token}`).expect(404);
     await t.http().get(`/public/${p.share_token}/pdf`).expect(404);
@@ -239,5 +239,22 @@ describe('private link (24)', () => {
     const pdf = await t.http().get(`/public/${p.share_token}/pdf`).expect(200);
     expect(pdf.headers['content-type']).toBe('application/pdf');
     expect(p.share_token.length).toBeGreaterThanOrEqual(43);
+  });
+  it('opens when approved but not sent, even if the PDF was never stored, and closes again when reopened', async () => {
+    const p = await t.proposal(t.sam, 'pending');
+    t.files.failPut = true;
+    const { body } = await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
+    expect(body).toMatchObject({ status: 'approved', last_error: { step: 'storage' } });
+    await t.http().get(`/public/${p.share_token}`).expect(200);
+    const pdf = await t.http().get(`/public/${p.share_token}/pdf`).buffer(true).parse((res, done) => {
+      const parts: Buffer[] = [];
+      res.on('data', (part: Buffer) => parts.push(part)).on('end', () => done(null, Buffer.concat(parts)));
+    }).expect(200);
+    const { text } = await extractText(await getDocumentProxy(new Uint8Array(pdf.body)), { mergePages: true });
+    expect(text).toContain(`Proposal for ${INTAKE.company_name}`);
+    expect(text).not.toMatch(/draft/i);
+    await t.sam.post(`/proposals/${p.id}/reopen`).expect(201);
+    await t.http().get(`/public/${p.share_token}`).expect(404);
+    await t.http().get(`/public/${p.share_token}/pdf`).expect(404);
   });
 });

@@ -1,6 +1,6 @@
 import type { Metadata } from 'next';
 import localFont from 'next/font/local';
-import { applyTheme } from '@/lib/theme';
+import { ThemeScript } from '@/components/theme-script';
 import './globals.css';
 
 const plex = localFont({
@@ -19,7 +19,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
     // The theme adds a class to <html>, and extensions such as Grammarly add attributes to <body>, before React loads. This covers only these two tags, not what is inside them.
     <html lang="en" className={plex.variable} suppressHydrationWarning>
       <body suppressHydrationWarning>
-        <script dangerouslySetInnerHTML={{ __html: `(${applyTheme})()` }} />
+        <ThemeScript />
         {children}
       </body>
     </html>

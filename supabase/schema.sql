@@ -127,7 +127,7 @@ $$;
 -- shortcut: newest 1000 only, because the web app filters what it gets. Filter and page here when the register outgrows that
 create or replace function list_proposals(p_user uuid, p_role text) returns jsonb language sql stable as $$
   select coalesce(jsonb_agg(r order by r.updated_at desc), '[]') from (
-    select p.id, p.owner_id, o.full_name as owner_name, p.client_name, p.company_name, p.salesperson_name, p.status,
+    select p.id, p.owner_id, o.full_name as owner_name, p.client_name, p.company_name, p.salesperson_name, p.date_of_call, p.status,
       p.created_at, p.updated_at, p.sent_at, p.last_error is not null as has_error
     from proposals p join profiles o on o.user_id = p.owner_id where can_see(p, p_user, p_role) order by p.updated_at desc limit 1000
   ) r
@@ -158,8 +158,9 @@ create or replace function get_proposal(p_id uuid, p_user uuid, p_role text) ret
   where p.id = p_id and can_see(p, p_user, p_role)
 $$;
 
+-- The client's link opens once the proposal is approved, so it can also be sent by hand. Reopening it closes the link.
 create or replace function proposal_by_token(p_token text) returns jsonb language sql stable as $$
-  select to_jsonb(p) from proposals p where p.share_token = p_token and p.status in ('sending', 'sent')
+  select to_jsonb(p) from proposals p where p.share_token = p_token and p.status in ('approved', 'sending', 'sent')
 $$;
 
 -- KLOG1 tells the API that it was the log that failed

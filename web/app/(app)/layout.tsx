@@ -9,7 +9,7 @@ import { Notice } from '@/components/notice';
 import { ThemePicker } from '@/components/theme-picker';
 import { Button } from '@/components/ui/button';
 import { Skeleton } from '@/components/ui/skeleton';
-import { api, ApiError, errorText, onSignedOut, signOut } from '@/lib/api';
+import { api, ApiError, askAhead, errorText, onSignedOut, signOut } from '@/lib/api';
 import type { Me } from '@/lib/types';
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
@@ -17,14 +17,31 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
   const path = usePathname();
   const [me, setMe] = useState<Me | null>(null);
   const [error, setError] = useState('');
+  const isProposal = path.startsWith('/proposals/') && path !== '/proposals/new';
 
   useEffect(() => {
     api.get<Me>('/me').then(setMe, (e) => {
       if (e instanceof ApiError && e.status === 401) router.replace('/login');
       else setError(errorText(e));
     });
+    // Only on arrival: after that, pages open at once and ask for themselves
+    if (path === '/' || isProposal) askAhead(isProposal ? path : '/proposals');
     return onSignedOut(() => router.replace('/login'));
   }, [router]);
+
+  // A file let go anywhere but on a file area would be opened by the browser, over this page or in a new tab
+  useEffect(() => {
+    const stop = (e: DragEvent) => {
+      const area = e.target instanceof Element && e.target.matches('input[type=file]:enabled');
+      if (!area && e.dataTransfer?.types.includes('Files')) e.preventDefault();
+    };
+    window.addEventListener('dragover', stop);
+    window.addEventListener('drop', stop);
+    return () => {
+      window.removeEventListener('dragover', stop);
+      window.removeEventListener('drop', stop);
+    };
+  }, []);
 
   if (error) {
     return (
@@ -34,7 +51,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       </Notice>
     );
   }
-  const Loading = path.startsWith('/proposals/') && path !== '/proposals/new' ? LoadingProposal : LoadingPage;
+  const Loading = isProposal ? LoadingProposal : LoadingPage;
 
   const tab = (href: string, label: string, here: boolean) => (
     <Link

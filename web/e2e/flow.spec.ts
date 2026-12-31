@@ -1,4 +1,5 @@
-import { expect, type Page, test } from '@playwright/test';
+import { expect, type Locator, type Page, test } from '@playwright/test';
+import { writeFileSync } from 'node:fs';
 
 const shot = (page: Page, name: string) =>
   process.env.SHOTS ? page.screenshot({ path: `${process.env.SHOTS}/${name}.png`, fullPage: true }) : undefined;
@@ -30,9 +31,18 @@ const as = async (browser: import('@playwright/test').Browser, who: string) => {
   return page;
 };
 
-async function choose(page: Page, label: string, option: string) {
+async function choose(page: Page, label: string, option: string | RegExp) {
   await page.getByLabel(label, { exact: true }).click();
   await page.getByRole('option', { name: option }).click();
+}
+
+/** Drags a real file from the computer over something and, unless told to stop there, lets go. */
+async function drag(file: string, to: Locator, letGo = true) {
+  await to.scrollIntoViewIfNeeded();
+  const [page, box] = [to.page(), (await to.boundingBox())!];
+  const browser = await page.context().newCDPSession(page);
+  const at = { x: box.x + box.width / 2, y: box.y + box.height / 2, data: { items: [], files: [file], dragOperationsMask: 1 } };
+  for (const type of ['dragEnter', 'dragOver', ...(letGo ? ['drop'] : [])] as const) await browser.send('Input.dispatchDragEvent', { type: type as 'drop', ...at });
 }
 
 async function newProposal(page: Page, company: string, extra: Record<string, string> = {}) {
@@ -70,8 +80,18 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await expect(sam.getByRole('button', { name: 'Submit for approval' })).toBeDisabled();
   await shot(sam, '2-gaps');
 
+  // The next step is on the left, stays in view, and each item opens what it is about
+  const next = sam.getByRole('region', { name: 'Next step', exact: true });
+  const left = async (el: Locator) => (await el.boundingBox())!.x;
+  expect(await left(next)).toBeGreaterThan(await left(sam.getByRole('article')));
+  await next.getByRole('button', { name: 'Timeline still has something to be confirmed.' }).click();
+  await expect(sam.getByLabel('Timeline text')).toBeFocused();
+  await expect(sam.getByRole('heading', { name: 'Timeline' })).toBeInViewport();
+  expect((await sam.getByRole('heading', { name: 'Timeline' }).boundingBox())!.y).toBeGreaterThan(64); // not under the top bar
+  await expect(next.getByRole('button', { name: 'Pricing still has something to be confirmed.' })).toBeInViewport();
+  await shot(sam, '21-next-step');
+
   // Fill the gaps, one by hand and one with a suggestion that is only saved when accepted (PRD 4)
-  await sam.getByRole('button', { name: 'Edit Timeline' }).click();
   await sam.getByLabel('Timeline text').fill('We expect this to take 8 weeks.');
   await sam.getByRole('button', { name: 'Save section' }).click();
   await expect(sam.getByRole('button', { name: 'Edit Timeline' })).toBeVisible(); // saved, not only typed
@@ -84,6 +104,8 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await sam.getByLabel('What should change?').fill('mention a kickoff call');
   await sam.getByRole('button', { name: 'Suggest a new version' }).click();
   await expect(sam.getByText('Suggested version, not saved yet')).toBeVisible();
+  await next.getByRole('button', { name: 'Next steps' }).click(); // goes to the suggestion, and does not accept it
+  await sam.waitForTimeout(300);
   await shot(sam, '3-suggestion');
   await sam.getByRole('button', { name: 'Use this version' }).click();
   await expect(sam.getByText('Suggested version, not saved yet')).toHaveCount(0);
@@ -143,6 +165,8 @@ test('an admin approves their own, and a failed email is clear and recoverable',
   await ada.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();
   await expect(ada.getByText(/It stopped while sending the email: Invalid login: 535/)).toBeVisible();
   await expect(ada.getByText('Self-approved by an admin')).toBeVisible();
+  const [client] = await Promise.all([ada.waitForEvent('popup'), ada.getByRole('link', { name: 'See what the client sees' }).click()]); // approved, so it can be sent by hand
+  await expect(client.getByRole('heading', { name: 'Proposal for Brightside Schools' })).toBeVisible();
   await shot(ada, '7-failed');
   await ada.setViewportSize({ width: 390, height: 800 });
   await fits(ada);
@@ -156,6 +180,9 @@ test('an admin approves their own, and a failed email is clear and recoverable',
 
   // Correct the address, which needs a fresh approval
   await ada.getByRole('button', { name: 'Reopen for editing' }).click();
+  await expect(ada.getByRole('button', { name: 'Submit for approval' })).toBeVisible();
+  await client.reload();
+  await expect(client.getByText('This proposal is not available')).toBeVisible();
   await ada.getByRole('button', { name: 'Call details' }).click();
   await ada.getByLabel('Client email').fill('head@brightside.example');
   await ada.getByRole('button', { name: 'Save details' }).click();
@@ -173,6 +200,20 @@ test('text that is not saved is never lost or left out of a submission', async (
   const submit = sam.getByRole('button', { name: 'Submit for approval' });
   await expect(submit).toBeEnabled();
 
+  // An older draft can lack something from the call details, which are not on screen
+  await sam.route('**/proposals/*-*', async (route) => {
+    if (route.request().resourceType() === 'document') return route.continue();
+    const response = await route.fetch();
+    const p = await response.json();
+    p.checks.blockers = [{ at: 'client_email', message: 'Add the client email.' }];
+    await route.fulfill({ response, json: p });
+  });
+  await sam.reload();
+  await sam.getByRole('button', { name: 'Add the client email.' }).click();
+  await expect(sam.getByLabel('Client email')).toBeFocused();
+  await sam.unroute('**/proposals/*-*');
+  await sam.reload();
+
   // Typed section text survives a look at the call details
   await sam.getByRole('button', { name: 'Edit Introduction' }).click();
   await sam.getByLabel('Introduction text').fill('Typed but not saved.');
@@ -183,6 +224,10 @@ test('text that is not saved is never lost or left out of a submission', async (
   await expect(sam.getByLabel('Introduction text')).toBeHidden();
   await sam.getByRole('button', { name: 'Back to the proposal' }).click();
   await expect(sam.getByLabel('Introduction text')).toHaveValue('Typed but not saved.');
+  await sam.getByRole('button', { name: 'Call details' }).click();
+  await sam.getByRole('button', { name: 'Introduction', exact: true }).click(); // from the next step, straight back to what is not saved
+  await expect(sam.getByLabel('Introduction text')).toBeFocused();
+  await expect(sam.getByLabel('Introduction text')).toHaveValue('Typed but not saved.');
   await shot(sam, '12-unsaved');
   await sam.getByRole('button', { name: 'Save section' }).click();
   await expect(submit).toBeEnabled();
@@ -192,6 +237,8 @@ test('text that is not saved is never lost or left out of a submission', async (
   await sam.getByLabel('Client email').fill('new@northwind.example');
   await expect(submit).toBeDisabled();
   await expect(sam.getByText('Save or close Call details first')).toBeVisible();
+  await sam.getByRole('region', { name: 'Next step', exact: true }).getByRole('button', { name: 'Call details' }).click(); // already there, so nothing typed is lost
+  await expect(sam.getByLabel('Client email')).toHaveValue('new@northwind.example');
   await sam.getByRole('button', { name: 'Save details' }).click();
   await submit.click();
   await expect(sam.getByText(/It goes to new@northwind.example/)).toBeVisible();
@@ -348,6 +395,10 @@ test('the same proposal is not added twice, by hand or by a lost answer, and a s
   const again = sam.waitForResponse((r) => r.url().endsWith('/proposals') && r.request().method() === 'POST');
   await sam.getByLabel('Client name').press('Enter'); // checks again, and does not count as asking for a separate one
   expect((await again).status()).toBe(409);
+  const separate = sam.getByRole('button', { name: 'Save it as a separate proposal' });
+  await sam.getByLabel('Choose a file').setInputFiles({ name: 'call.pdf', mimeType: 'application/pdf', buffer: Buffer.from('%PDF-1.7 fake') });
+  await expect(separate).toBeDisabled(); // while the file is read, or what it finds would arrive too late
+  await expect(separate).toBeEnabled();
   const [first] = await Promise.all([sam.waitForEvent('popup'), sam.getByRole('link', { name: 'Open it in a new tab' }).click()]);
   await expect(first.getByRole('heading', { name: 'Harbour Group', level: 1 })).toBeVisible();
   await first.close();
@@ -388,7 +439,7 @@ test('the list shows each stage with its count, and searching narrows both', asy
   await shot(ada, '14-stages');
 });
 
-test('a PDF fills in the call details, without touching what was typed', async ({ browser }) => {
+test('a PDF fills in the call details, chosen or dropped, without touching what was typed', async ({ browser }, info) => {
   const sam = await as(browser, 'sam');
   await sam.getByRole('link', { name: 'New proposal' }).click();
   const choosePdf = (name: string, buffer = Buffer.from('%PDF-1.7 fake')) =>
@@ -403,8 +454,31 @@ test('a PDF fills in the call details, without touching what was typed', async (
   await expect(sam.getByLabel('Project scope')).toHaveValue('');
 
   await sam.getByLabel('Project scope').fill('My own words.');
-  await choosePdf('call.pdf');
+  const file = (name: string) => {
+    writeFileSync(info.outputPath(name), '%PDF-1.7 fake');
+    return info.outputPath(name);
+  };
+  const area = sam.locator('label', { hasText: 'Choose a file' });
+  await expect(area).toContainText('or drag it here');
+  // Let go beside the area, the browser would open the file. The small test browser never does, so ask whether it was told not to
+  await sam.evaluate(() => addEventListener('drop', (e) => { document.body.dataset.drop = e.defaultPrevented ? 'stopped' : 'allowed'; }));
+  const body = sam.locator('body');
+  for (const missed of [sam.getByRole('heading', { name: 'Fill in from a file' }), sam.getByLabel('Project scope')]) {
+    await drag(file('call.pdf'), missed);
+    await expect(body).toHaveAttribute('data-drop', 'stopped');
+    await body.evaluate((el) => delete el.dataset.drop);
+  }
+  await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
+  await drag(file('call.docx'), area);
+  await expect(body).toHaveAttribute('data-drop', 'allowed');
+  await expect(sam.getByText('Attach a PDF, TXT or MD file')).toBeVisible();
+  expect(sam.context().pages()).toHaveLength(1);
+  await drag(file('call.pdf'), area, false);
+  await expect(area).toHaveCSS('border-color', 'rgb(11, 93, 78)'); // it shows where the file will go
+  await shot(sam, '20-drag');
+  await drag(file('call.pdf'), area);
   await expect(sam.getByRole('button', { name: 'Save and continue' })).toBeDisabled(); // or the answer would arrive too late
+  await drag(file('second.pdf'), sam.locator('label', { hasText: 'Reading…' })); // busy, so nothing happens
   await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
   await expect(sam.getByLabel('Pricing')).toHaveValue('$12,000');
   await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
@@ -418,6 +492,8 @@ test('a PDF fills in the call details, without touching what was typed', async (
   await sam.getByLabel('Date of call').fill('2026-12-20');
   await sam.getByRole('button', { name: 'Save and continue' }).click();
   await expect(sam.getByRole('heading', { name: 'Swift Couriers', level: 1 })).toBeVisible();
+  await drag(file('brief.pdf'), sam.locator('label', { hasText: 'Attach a file' }));
+  await expect(sam.getByRole('button', { name: 'Remove brief.pdf' })).toBeVisible();
   await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
   await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
 });
@@ -602,29 +678,55 @@ test('every screen fits a small phone', async ({ browser }) => {
 });
 
 test('the list is filtered by client, by who created it and by date', async ({ browser }) => {
-  const row = (id: number, company_name: string, owner_name: string, created_at: string) => ({
+  const row = (id: number, company_name: string, owner_name: string, created_at: string, date_of_call: string | null) => ({
     id: `00000000-0000-4000-8000-00000000000${id}`, company_name, client_name: 'Amara Obi', salesperson_name: 'Sam',
-    owner_id: owner_name, owner_name, status: 'draft', has_error: false, created_at, updated_at: '2026-12-28T09:00:00Z',
+    owner_id: owner_name, owner_name, status: 'draft', has_error: false, created_at, date_of_call, updated_at: '2026-12-28T09:00:00Z',
   });
-  const page = await (await browser.newContext({ timezoneId: 'Africa/Lagos' })).newPage();
+  const page = await (await browser.newContext({ timezoneId: 'America/New_York' })).newPage();
   await page.route('**/proposals', (route) => route.fulfill({
     headers: { 'Access-Control-Allow-Origin': '*' },
     json: [
-      row(1, 'Lumen Health', 'Sam', '2026-12-20T23:30:00Z'), // already the 21st in Lagos
-      row(2, 'lumen health ', 'Sue', '2026-12-10T09:00:00Z'), // the same client, typed differently
-      row(3, 'Harbour Foods', 'Sue', '2026-11-02T09:00:00Z'),
+      row(1, 'Lumen Health', 'Sam', '2026-12-22T03:30:00Z', '2026-12-18'), // still the 21st in New York
+      row(2, 'lumen health ', 'Sue', '2026-12-10T09:00:00Z', '2026-12-09'), // the same client, typed differently
+      row(3, 'Ọ̀ṣun Foods', 'Sue', '2026-11-02T09:00:00Z', null), // an older draft
     ],
   }));
+  // The page's data is asked for while the app finds out who this is. If it waited for that, this would never answer
+  let asked = 0;
+  page.on('request', (r) => r.method() === 'GET' && r.url().endsWith(':4100/proposals') && asked++);
+  const first = page.waitForRequest('http://localhost:4100/proposals');
+  await page.route('**/me', async (route) => {
+    await first;
+    await route.continue();
+  });
   await signIn(page, 'ada');
   const rows = page.locator('tbody tr');
   await expect(rows).toHaveCount(3);
+  expect(asked).toBe(1);
   await expect(rows.nth(1)).toContainText('Created by Sue'); // Sam is only the name on the document
+  await expect(page.getByRole('columnheader', { name: 'Date of call' })).toBeVisible();
+  await expect(rows.nth(0).getByRole('cell', { name: '18 Dec 2026', exact: true })).toBeVisible(); // the day of the call, wherever the reader is
+  await expect(rows.nth(2).getByRole('cell', { name: '–', exact: true })).toBeVisible();
 
   await page.getByLabel('Client', { exact: true }).click();
-  await expect(page.getByRole('option')).toHaveCount(3); // all clients, Harbour Foods and one Lumen Health
-  await page.getByRole('option', { name: /lumen/i }).click();
+  await expect(page.getByRole('option')).toHaveCount(3); // all clients, Ọ̀ṣun Foods and one Lumen Health
+  await expect(page.getByPlaceholder('Search clients')).toBeFocused();
+  await page.keyboard.type('nobody');
+  await expect(page.getByText('No match.')).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(rows).toHaveCount(3);
+  await page.getByLabel('Client', { exact: true }).click();
+  await page.keyboard.type('osun'); // found without the accents
+  await expect(page.getByRole('option')).toHaveText(['Ọ̀ṣun Foods']);
+  await page.keyboard.press('Enter');
+  await expect(rows).toHaveCount(1);
+  await expect(page.getByLabel('Client', { exact: true })).toHaveText('Ọ̀ṣun Foods');
+  await choose(page, 'Client', /lumen/i);
   await expect(rows).toHaveCount(2);
-  await choose(page, 'Created by', 'Sue');
+  await page.getByLabel('Created by', { exact: true }).click();
+  await page.getByPlaceholder('Search people').fill('SU');
+  await shot(page, '22-search-select');
+  await page.getByRole('option', { name: 'Sue' }).click();
   await expect(rows).toHaveCount(1);
   await expect(page.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /Draft/ })).toHaveText('1Draft');
   await page.getByRole('button', { name: 'Clear filters' }).click();
@@ -655,9 +757,16 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await page.setViewportSize({ width: 360, height: 740 });
   for (const button of await page.getByRole('group', { name: 'Stage' }).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 });
   await expect(page.getByLabel('Created from')).toBeHidden();
+  await expect(rows.nth(0).getByText('Call on 18 Dec 2026')).toBeVisible();
+  await expect(rows.nth(2).getByText('Call on')).toHaveCount(0);
   await fits(page);
   await shot(page, '15-list-phone');
   await page.getByRole('button', { name: 'Filters' }).click();
+  await page.getByLabel('Client', { exact: true }).click();
+  await expect(page.getByPlaceholder('Search clients')).toBeInViewport({ ratio: 1 });
+  await fits(page);
+  await shot(page, '22-search-select-phone');
+  await page.keyboard.press('Escape');
   await page.getByLabel('Created from').fill('2026-12-01');
   await expect(rows).toHaveCount(2);
   await expect(page.getByRole('button', { name: 'Filters, 1 on' })).toBeVisible();

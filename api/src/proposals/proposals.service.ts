@@ -218,7 +218,7 @@ export class ProposalsService {
   async submit(user: User, id: string, version: number) {
     await this.change(user, id, { from: EDITABLE, version, event: { action: 'submit' } }, (p) => {
       const problems = blockers(p);
-      if (problems.length) throw new UnprocessableEntityException(problems.join(' '));
+      if (problems.length) throw new UnprocessableEntityException(problems.map((b) => b.message).join(' '));
       return { status: 'pending_approval', submitted_at: new Date(), review_comment: null };
     });
     return this.detail(user, id);
@@ -335,7 +335,9 @@ export class ProposalsService {
 
   async publicPdf(token: string) {
     const p = await this.byToken(token);
-    return { company_name: p.company_name, pdf: await this.fetch(p.pdf_path!) };
+    // Approved but not sent means the delivery stopped, maybe before the file was stored
+    const pdf = p.status === 'approved' ? await renderPdf({ ...p, content: p.content!, draft: false }) : await this.fetch(p.pdf_path!);
+    return { company_name: p.company_name, pdf };
   }
 
   // ---- helpers
@@ -430,15 +432,16 @@ function refuseOwn(user: User, p: Proposal) {
   if (p.owner_id === user.id && user.role !== 'admin') throw new ForbiddenException('You cannot review your own proposal.');
 }
 
+/** What stops a proposal from being submitted, and the section or call detail to fix. */
 function blockers(p: Pick<Proposal, 'content' | 'client_email' | 'date_of_call'>) {
-  if (!p.content) return ['Generate the proposal first.'];
-  const found: string[] = [];
+  if (!p.content) return [{ at: null, message: 'Generate the proposal first.' }];
+  const found: { at: SectionKey | keyof Intake; message: string }[] = [];
   // Older drafts could be saved without these
-  if (!p.client_email) found.push('Add the client email.');
-  if (!p.date_of_call) found.push('Add the date of the call.');
+  if (!p.client_email) found.push({ at: 'client_email', message: 'Add the client email.' });
+  if (!p.date_of_call) found.push({ at: 'date_of_call', message: 'Add the date of the call.' });
   for (const key of SECTION_KEYS) {
-    if (!p.content[key].trim()) found.push(`${SECTIONS[key]} is empty.`);
-    else if (hasMarker(p.content[key])) found.push(`${SECTIONS[key]} still has something to be confirmed.`);
+    if (!p.content[key].trim()) found.push({ at: key, message: `${SECTIONS[key]} is empty.` });
+    else if (hasMarker(p.content[key])) found.push({ at: key, message: `${SECTIONS[key]} still has something to be confirmed.` });
   }
   return found;
 }

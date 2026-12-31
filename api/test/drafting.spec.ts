@@ -40,6 +40,9 @@ describe('missing information (2, 18)', () => {
     expect(p.content.pricing).not.toMatch(/12,000/);
     expect(p.content.timeline).toMatch(/\[To be confirmed: .+\]/);
     expect(p.checks.open_gaps.map((g: { section: string }) => g.section).sort()).toEqual(['pricing', 'timeline']);
+    expect(p.checks.blockers).toEqual([
+      { at: 'timeline', message: 'Timeline still has something to be confirmed.' }, { at: 'pricing', message: 'Pricing still has something to be confirmed.' },
+    ]);
     const { body } = await t.sam.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(422);
     expect(body.message).toMatch(/Pricing/);
   });
@@ -60,6 +63,7 @@ describe('missing information (2, 18)', () => {
     await t.pg.query("update proposals set client_email = '', date_of_call = null where id = $1", [p.id]); // from before both were required
     const { body } = await t.sam.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(422);
     expect(body.message).toMatch(/client email.*date of the call/i);
+    expect((await t.sam.get(`/proposals/${p.id}`)).body.checks.blockers.map((b: { at: string }) => b.at)).toEqual(['client_email', 'date_of_call']);
   });
   it('warns about a price nobody gave', async () => {
     t.writer.draft.content = { ...CONTENT, pricing: 'The estimated cost is $15,500.' };

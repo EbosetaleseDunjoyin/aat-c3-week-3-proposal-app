@@ -43,7 +43,7 @@ export class AppModule {}
 
 /** Shared by main.ts and the tests, so both run the same app. */
 export function configure(app: INestApplication) {
-  app.enableCors({ origin: env('WEB_URL').replace(/\/$/, '') });
+  app.enableCors({ origin: env('WEB_URL').replace(/\/$/, ''), maxAge: 7200 }); // two hours, the most Chrome remembers
   const express = app as NestExpressApplication;
   express.useBodyParser('json', { limit: '1mb' }); // pasted notes
   express.disable('x-powered-by');

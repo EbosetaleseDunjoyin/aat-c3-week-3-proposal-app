@@ -7,11 +7,11 @@ import { Field } from '@/components/field';
 import { LoadingRows } from '@/components/loading';
 import { useMe } from '@/components/me';
 import { Problem } from '@/components/problem';
+import { SearchSelect } from '@/components/search-select';
 import { DOT, StatusBadge } from '@/components/status-badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api, errorText } from '@/lib/api';
@@ -23,6 +23,8 @@ const EVERYTHING = { status: '' as Status | '', search: '', client: '', owner: '
 
 /** The same company typed with other capitals or a stray space is one client. */
 const clientOf = (r: ProposalRow) => r.company_name.trim().toLowerCase();
+/** With a time it is read as local, so it is the same day wherever the reader is. */
+const callDay = (r: ProposalRow) => r.date_of_call && day(`${r.date_of_call}T00:00`);
 /** Each value once, by name. */
 const choices = (list: [value: string, name: string][] = []) => [...new Map(list)].sort(([, a], [, b]) => a.localeCompare(b));
 
@@ -64,17 +66,10 @@ export default function Register() {
     </button>
   );
 
-  // Radix does not take an empty value, so "all" stands for no filter
-  const pick = (id: 'client' | 'owner', label: string, all: string, list: [string, string][], className?: string) => (
+  const pick = (id: 'client' | 'owner', label: string, search: string, all: string, list: [string, string][], className?: string) => (
     <div className={cn('grid min-w-0 gap-1.5 text-sm', className)}>
       <span id={`by-${id}`} className="font-medium">{label}</span>
-      <Select value={filters[id] || 'all'} onValueChange={(value) => set({ [id]: value === 'all' ? '' : value })}>
-        <SelectTrigger aria-labelledby={`by-${id}`} className="w-full min-w-0"><SelectValue /></SelectTrigger>
-        <SelectContent position="popper" className="max-h-80 max-w-[calc(100vw-2rem)]">
-          <SelectItem value="all">{all}</SelectItem>
-          {list.map(([value, name]) => <SelectItem key={value} value={value}>{name}</SelectItem>)}
-        </SelectContent>
-      </Select>
+      <SearchSelect labelledBy={`by-${id}`} search={search} value={filters[id]} options={[['', all], ...list]} onChange={(value) => set({ [id]: value })} />
     </div>
   );
   const seesOthers = me.role !== 'salesperson';
@@ -109,9 +104,9 @@ export default function Register() {
             </Button>
           </div>
           <div className={cn('grid grid-cols-2 items-end gap-3 lg:auto-cols-[8.5rem] lg:grid-flow-col lg:grid-cols-none', !open && 'max-lg:hidden')}>
-            {pick('client', 'Client', 'All clients', choices(rows?.map((r) => [clientOf(r), r.company_name.trim()])), seesOthers ? '' : 'max-lg:col-span-2')}
+            {pick('client', 'Client', 'Search clients', 'All clients', choices(rows?.map((r) => [clientOf(r), r.company_name.trim()])), seesOthers ? '' : 'max-lg:col-span-2')}
             {/* Salespeople are only sent their own, so there is nobody to choose between */}
-            {seesOthers && pick('owner', 'Created by', 'Whole team', choices(rows?.map((r) => [r.owner_id, r.owner_name])))}
+            {seesOthers && pick('owner', 'Created by', 'Search people', 'Whole team', choices(rows?.map((r) => [r.owner_id, r.owner_name])))}
             <Field label="Created from"><Input type="date" value={from} max={to} onChange={(e) => set({ from: e.target.value })} /></Field>
             <Field label="Created to"><Input type="date" value={to} min={from} onChange={(e) => set({ to: e.target.value })} /></Field>
             {/* Always there, so the filters do not move when the first one is set */}
@@ -125,6 +120,7 @@ export default function Register() {
               <TableRow className="[&>th]:px-4 [&>th]:text-muted-foreground sm:[&>th]:px-5">
                 <TableHead>Company</TableHead>
                 <TableHead className="max-md:hidden">Salesperson</TableHead>
+                <TableHead className="max-lg:hidden">Date of call</TableHead>
                 <TableHead>Status</TableHead>
                 <TableHead className="max-lg:hidden">Created</TableHead>
                 <TableHead className="max-sm:hidden">Last change</TableHead>
@@ -136,11 +132,13 @@ export default function Register() {
                   <TableCell className="whitespace-normal wrap-anywhere">
                     <Link href={`/proposals/${r.id}`} className="font-medium text-primary underline-offset-4 hover:underline">{r.company_name}</Link>
                     <span className="block text-muted-foreground">{r.client_name}</span>
+                    {r.date_of_call && <span className="block text-muted-foreground lg:hidden">Call on {callDay(r)}</span>}
                   </TableCell>
                   <TableCell className="max-md:hidden">
                     {r.salesperson_name}
                     {r.owner_name !== r.salesperson_name && <span className="block text-muted-foreground">Created by {r.owner_name}</span>}
                   </TableCell>
+                  <TableCell className="text-muted-foreground tabular-nums max-lg:hidden">{callDay(r) ?? '–'}</TableCell>
                   <TableCell>
                     <StatusBadge status={r.status} />
                     {r.has_error && <span className="mt-1 block text-destructive">Delivery problem</span>}

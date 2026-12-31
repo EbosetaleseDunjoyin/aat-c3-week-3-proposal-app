@@ -34,7 +34,7 @@
 | 21 | An old proposal for another client is attached | Pass: nothing of the other client's appears, with real Claude |
 | 22 | Claude times out, refuses, is overloaded or is cut off | Pass: clear message, draft kept, retry works |
 | 23 | Oversized, unsupported or mislabelled files | Pass: refused with a reason |
-| 24 | A guessed private link, or one opened before sending | Pass: not found, no internal data |
+| 24 | A guessed private link, or one opened before approval | Pass: not found, no internal data |
 | 25 | ₦, accented names and long text in the PDF | Pass |
 | 26 | The database cannot be reached | Pass: the request fails with an error and the API keeps running |
 | 27 | Submit with a new client email typed but not saved | Pass: blocked, and says what to save |
@@ -68,6 +68,13 @@
 | 55 | Saving without a client email or call date | Pass: refused by the form and by the API |
 | 56 | The same client and call date typed in again, by the same or another person | Pass: refused, says whose the first one is, and nothing typed is lost. A separate one can be saved on purpose |
 | 57 | The eye on the sign-in password | Pass: shows and hides what was typed, keeps it, and hides it again once it is sent |
+| 58 | Dragging a file onto the call form or the attachments | Pass: read or attached as if it was chosen. A wrong type is refused with the reason, and a file let go beside the area does nothing. Also run in real Chrome |
+| 59 | Clicking an item in Next step | Pass: opens that section or call detail, ready to type, even from the other view. Text not saved is kept, and an open suggestion is not accepted |
+| 60 | A client link that is wrong, or whose proposal is not approved yet | Pass: says it is not available, on white paper, and no longer reports a script error on a development server |
+| 61 | Approved, but the email did not go out | Pass: the client's link and its PDF open, even if the PDF was never stored, so it can be sent by hand. Reopening closes the link |
+| 62 | The date of the call in the proposals list | Pass: a column on a computer, under the client on a phone. The same day in every time zone, and a dash for older drafts without one |
+| 63 | Searching inside the Client and Created by lists | Pass: part of a name is enough, without capitals or accents, by mouse or keyboard, and it fits a phone |
+| 64 | How many trips opening the app takes | Pass: the session, the profile and the page's data are asked for together. A profile is only used if the session check gives the same person |
 
 ## Live Claude results
 

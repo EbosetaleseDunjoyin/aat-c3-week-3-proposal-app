@@ -8,7 +8,7 @@
 2. **Claude Haiku 5.5** writes seven sections: introduction, project scope, recommended approach, deliverables, timeline, pricing and next steps.
 3. The salesperson edits any section, or asks for a new version of one. A new version is only saved if they accept it.
 4. An **approver** approves it or sends it back with a comment. The text is locked while they review it.
-5. Approval creates the PDF, stores it, and emails the client a private link. The client can read the proposal there and open it as a PDF.
+5. Approval creates the PDF, stores it, and emails the client a private link. The client can read the proposal there and open it as a PDF. If the email cannot go out, the link already works and can be sent by hand. Reopening the proposal closes it.
 
 **When information is missing.** Claude is told to ask and never guess. A gap appears as a highlighted *[To be confirmed]* with a question beside it, and the proposal cannot be submitted until it is filled. The app removes a price that is in neither the call details nor the attached text. It removes a timeline when none was entered and nothing was attached. Other money figures it cannot find, and a timeline that may come from an attachment, are flagged for checking. Figures inside attached PDFs cannot be checked automatically.
 
