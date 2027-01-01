@@ -1,6 +1,8 @@
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { ClaudeWriter } from '../src/ai/claude.writer.js';
+import { costOf } from '../src/ai/price.js';
+import type { Use } from '../src/ai/writer.js';
 import { MODEL } from '../src/config.js';
 import { CONTENT, INTAKE } from './harness.js';
 
@@ -102,3 +104,24 @@ it('gives up after two slow attempts', async () => {
   await expect(writer.generate({ intake, materials: [] })).rejects.toMatchObject({ message: expect.stringMatching(/too long/) });
   expect(requests).toHaveLength(2);
 }, 15_000);
+
+describe('what a use costs', () => {
+  const usage = { input_tokens: 2_000, cache_creation_input_tokens: 1_000, cache_read_input_tokens: 10_000, output_tokens: 6_000 };
+  it('is reported with each answer, also one that cannot be used', async () => {
+    const uses: Use[] = [];
+    const used = async (use: Use) => void uses.push(use);
+    reply = { body: { ...message(draft), usage } };
+    await new ClaudeWriter().generate({ intake, materials: [] }, used);
+    reply = { body: { ...message(null, 'refusal'), usage } };
+    await expect(new ClaudeWriter().read({ name: 'a', text: 'b' }, used)).rejects.toThrow(/declined/);
+    reply = { status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
+    await expect(new ClaudeWriter().read({ name: 'a', text: 'b' }, used)).rejects.toThrow(/busy/); // no answer, so nothing to pay
+    expect(uses).toEqual(Array(2).fill({ model: MODEL, input_tokens: 13_000, output_tokens: 6_000, cost_usd: expect.closeTo(0.003425, 9) }));
+  });
+  it('goes up for a long prompt, and is unknown for a model without a price', () => {
+    expect(costOf('claude-haiku-5-5', { input_tokens: 100_000, output_tokens: 1_000 })).toBeCloseTo(0.0105, 9);
+    expect(costOf('claude-haiku-5-5', { input_tokens: 100_001, output_tokens: 1_000 })).toBeCloseTo(0.0525005, 9);
+    expect(costOf('claude-sonnet-5-5', { input_tokens: 1_000_000, output_tokens: 100_000 })).toBeCloseTo(3, 9);
+    expect(costOf('claude-next', { input_tokens: 1, output_tokens: 1 })).toBeNull();
+  });
+});

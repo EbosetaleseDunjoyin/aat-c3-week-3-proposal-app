@@ -2,7 +2,8 @@
 
 Turns discovery-call notes into a client proposal. Claude writes the draft, a salesperson revises it, an approver approves it, and the client gets a private link by email. Every step is logged.
 
-- [One-page documentation](docs/documentation.md)
+- [One-page documentation](docs/documentation.md) ([PDF](docs/documentation.pdf))
+- [Full guide](docs/guide.md) to how each part behaves
 - [Testing evidence](docs/testing-evidence.md)
 - [Design and decisions](docs/design.md)
 - [Project brief](PRD.md) and its reference files in `assets/`

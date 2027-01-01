@@ -1,11 +1,12 @@
 import {
-  BadRequestException, Body, Controller, Delete, Get, Header, Headers, Param, ParseUUIDPipe, Patch, Post, Put, StreamableFile, UploadedFile, UseInterceptors,
+  BadRequestException, Body, Controller, Delete, Get, Header, Headers, Ip, Param, ParseUUIDPipe, Patch, Post, Put, StreamableFile, UploadedFile, UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
-import { CurrentUser, Public, Require } from '../auth/guard.js';
+import { bearer, CurrentUser, Public, Require } from '../auth/guard.js';
 import type { User } from '../auth/permissions.js';
+import { pdfName } from '../delivery/pdf.js';
 import { MAX_TEXT, ProposalsService } from './proposals.service.js';
 import { SECTION_KEYS } from './sections.js';
 
@@ -36,9 +37,14 @@ const Found = z.looseObject({
 const Version = z.object({ version: z.int() });
 const EditIntake = Intake.extend(Version.shape);
 const Section = z.enum(SECTION_KEYS);
-const SaveSection = Version.extend({ text: z.string().trim().min(1, 'cannot be empty').max(20_000) });
+const SaveSections = Version.extend({
+  content: z.partialRecord(Section, z.string().trim().min(1, 'cannot be empty').max(20_000)).refine((c) => Object.keys(c).length, 'has no sections'),
+});
 const Regenerate = z.object({ instruction: z.string().trim().max(2_000).default('') });
 const Comment = Version.extend({ comment: z.string().trim().min(1, 'Say what needs to change').max(5_000) });
+const Approval = z.object({ name: line.min(1, 'is required'), edition: z.string() });
+const ChangeRequest = Approval.extend({ request: z.string().trim().min(1, 'Say what should change').max(5_000) });
+const Rejection = Approval.extend({ reason: z.string().trim().max(5_000).default('') });
 const Outcome = z.object({ outcome: z.enum(['sent', 'not_sent']) });
 const PastedText = z.object({ name: line.min(1).default('Pasted notes'), text: z.string().trim().min(1, 'is empty').max(MAX_TEXT) });
 
@@ -56,7 +62,7 @@ const uploaded = (file: Express.Multer.File) => {
 const pdfFile = (pdf: Buffer, company: string) =>
   new StreamableFile(pdf, {
     type: 'application/pdf',
-    disposition: `inline; filename="${company.replace(/[^\w -]+/g, '').trim() || 'Koya'} proposal.pdf"`,
+    disposition: `inline; filename="${pdfName(company)}"`,
   });
 
 @Controller('proposals')
@@ -141,11 +147,11 @@ export class ProposalsController {
     return this.proposals.regenerate(user, id, Section.parse(section), Regenerate.parse(body ?? {}).instruction);
   }
 
-  @Put(':id/sections/:section')
+  @Put(':id/sections')
   @Require('proposal.write')
-  saveSection(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Param('section') section: string, @Body() body: unknown) {
-    const { version, text } = SaveSection.parse(body);
-    return this.proposals.saveSection(user, id, version, Section.parse(section), text);
+  saveSections(@CurrentUser() user: User, @Param('id', ParseUUIDPipe) id: string, @Body() body: unknown) {
+    const { version, content } = SaveSections.parse(body);
+    return this.proposals.saveSections(user, id, version, content);
   }
 
   @Post(':id/submit')
@@ -210,7 +216,7 @@ export class ProposalsController {
   }
 }
 
-/** What a client can reach with the private link from their email. */
+/** What a client can reach with the private link from their email. The password for it comes as a bearer token. */
 @Public()
 @Controller('public')
 export class PublicController {
@@ -218,15 +224,32 @@ export class PublicController {
 
   @Get(':token')
   @Header('Cache-Control', 'private, no-store')
-  view(@Param('token') token: string) {
-    return this.proposals.publicView(token);
+  view(@Param('token') token: string, @Ip() ip: string, @Headers('authorization') password?: string) {
+    return this.proposals.publicView({ token, ip, password: bearer(password) });
+  }
+
+  @Post(':token/approve')
+  approve(@Param('token') token: string, @Ip() ip: string, @Body() body: unknown, @Headers('authorization') password?: string) {
+    return this.proposals.answer({ token, ip, password: bearer(password) }, { ...Approval.parse(body), says: 'yes' });
+  }
+
+  @Post(':token/request-change')
+  requestChange(@Param('token') token: string, @Ip() ip: string, @Body() body: unknown, @Headers('authorization') password?: string) {
+    const { request, ...who } = ChangeRequest.parse(body);
+    return this.proposals.answer({ token, ip, password: bearer(password) }, { ...who, says: 'change', words: request });
+  }
+
+  @Post(':token/reject')
+  reject(@Param('token') token: string, @Ip() ip: string, @Body() body: unknown, @Headers('authorization') password?: string) {
+    const { reason, ...who } = Rejection.parse(body);
+    return this.proposals.answer({ token, ip, password: bearer(password) }, { ...who, says: 'no', words: reason });
   }
 
   @Get(':token/pdf')
   @Header('Cache-Control', 'private, no-store')
   @Header('X-Robots-Tag', 'noindex')
-  async pdf(@Param('token') token: string) {
-    const { pdf, company_name } = await this.proposals.publicPdf(token);
+  async pdf(@Param('token') token: string, @Ip() ip: string, @Headers('authorization') password?: string) {
+    const { pdf, company_name } = await this.proposals.publicPdf({ token, ip, password: bearer(password) });
     return pdfFile(pdf, company_name);
   }
 }

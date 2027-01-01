@@ -111,7 +111,7 @@ describe('proposal visibility (11)', () => {
   it("hides another salesperson's proposal", async () => {
     const p = await t.proposal(t.sam);
     await t.sue.get(`/proposals/${p.id}`).expect(404);
-    await t.sue.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: 'x' }).expect(404);
+    await t.sue.put(`/proposals/${p.id}/sections`, { version: p.version, content: { pricing: 'x' } }).expect(404);
     expect((await t.sue.get('/proposals')).body.map((x: { id: string }) => x.id)).not.toContain(p.id);
   });
   it('says who created each proposal and when, and the date of the call, whoever is named as the salesperson', async () => {
@@ -125,11 +125,11 @@ describe('proposal visibility (11)', () => {
     await t.ava.get(`/proposals/${p.id}`).expect(404);
     await t.sam.post(`/proposals/${p.id}/submit`, { version: p.version }).expect(201);
     const seen = (await t.ava.get(`/proposals/${p.id}`).expect(200)).body;
-    await t.ava.put(`/proposals/${p.id}/sections/pricing`, { version: seen.version, text: 'x' }).expect(403);
+    await t.ava.put(`/proposals/${p.id}/sections`, { version: seen.version, content: { pricing: 'x' } }).expect(403);
   });
   it('lets an admin see and edit everything', async () => {
     const p = await t.proposal(t.sam);
-    await t.ada.put(`/proposals/${p.id}/sections/timeline`, { version: p.version, text: '9 weeks' }).expect(200);
+    await t.ada.put(`/proposals/${p.id}/sections`, { version: p.version, content: { timeline: '9 weeks' } }).expect(200);
   });
   it('does not let an approver create proposals', () => t.ava.post('/proposals', { client_name: 'A', company_name: 'B' }).expect(403));
   it('returns 400, not a crash, for an id that is not a UUID', () => t.sam.get('/proposals/abc').expect(400));

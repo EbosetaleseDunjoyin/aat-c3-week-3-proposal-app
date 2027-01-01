@@ -2,14 +2,17 @@ import { cn } from 'cn';
 import { type Stage, STATUS } from '@/lib/types';
 import { Badge } from './ui/badge';
 
-/** Yellow waits for a person, an outline is not done yet, solid green is finished. */
+/** Yellow waits for one of us, an outline is not done yet, half green is with the client, solid green is a yes, red is a no. */
 export const DOT: Record<Stage, string> = {
   draft: 'border-muted-foreground',
   pending_approval: 'border-foreground bg-highlighter',
   changes_requested: 'border-foreground bg-highlighter',
   approved: 'border-primary',
   sending: 'border-primary',
-  sent: 'border-primary bg-primary',
+  sent: 'border-primary bg-primary/40',
+  client_changes: 'border-foreground bg-highlighter',
+  accepted: 'border-primary bg-primary',
+  rejected: 'border-destructive bg-destructive',
   archived: 'border-muted-foreground bg-muted-foreground',
 };
 

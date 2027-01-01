@@ -20,5 +20,5 @@ export function RowMenu({ name, children }: { name: string; children: React.Reac
 }
 
 export const RowAction = (props: React.ComponentProps<typeof DropdownMenu.Item>) => (
-  <DropdownMenu.Item className="block cursor-default rounded-md px-2.5 py-2 text-sm outline-none select-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground" {...props} />
+  <DropdownMenu.Item className="flex cursor-default items-center gap-2.5 rounded-md px-2.5 py-2 text-sm outline-none select-none data-disabled:opacity-50 data-highlighted:bg-accent data-highlighted:text-accent-foreground [&_svg]:size-4 [&_svg]:shrink-0" {...props} />
 );

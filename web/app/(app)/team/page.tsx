@@ -45,7 +45,7 @@ export default function Team() {
     run(async () => {
       await api.post('/users', values);
       setAdded((n) => n + 1);
-    }, `${values.full_name} added. Give them the password you chose, and ask them to change it under their name at the top.`);
+    }, `${values.full_name} added. Give them the password you chose, and ask them to change it under their name in the menu.`);
   }
 
   function reset(event: React.FormEvent<HTMLFormElement>) {
@@ -53,7 +53,7 @@ export default function Team() {
     const { id, full_name } = resetting!;
     const password = new FormData(event.currentTarget).get('password');
     setResetting(null);
-    run(() => api.post(`/users/${id}/password`, { password }), `${full_name} has a new password and is signed out everywhere. Give it to them, and ask them to change it under their name at the top.`);
+    run(() => api.post(`/users/${id}/password`, { password }), `${full_name} has a new password and is signed out everywhere. Give it to them, and ask them to change it under their name in the menu.`);
   }
 
   return (
@@ -64,49 +64,38 @@ export default function Team() {
       </div>
       <Problem>{message.error}</Problem>
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_22rem]">
-        <div className="grid gap-6">
-          <Panel id="people" title="People" description="When someone leaves, set their role to removed. They lose access at once, and their proposals stay.">
-            {!users && !message.error && <LoadingRows what="people" />}
-            {users && (
-              <Table>
-                <TableHeader><TableRow className="[&>th]:text-muted-foreground"><TableHead className="pl-0">Name</TableHead><TableHead className="w-0">Role</TableHead></TableRow></TableHeader>
-                <TableBody>
-                  {users.map((u) => (
-                    <TableRow key={u.id}>
-                      <TableCell className="py-3 pl-0 whitespace-normal wrap-anywhere">
-                        <span className="font-medium">{u.full_name}</span>
-                        <span className="block text-muted-foreground">{u.email}</span>
-                        {u.id !== me.id && u.role !== 'removed' && (
-                          <Button variant="link" className="h-auto p-0" disabled={busy} aria-label={`Reset password for ${u.full_name}`} onClick={() => setResetting(u)}>Reset password</Button>
-                        )}
-                      </TableCell>
-                      <TableCell className="pr-1">
-                        {u.id === me.id ? 'Admin (you)' : (
-                          <Select value={u.role} disabled={busy} onValueChange={(role) => run(() => api.patch(`/users/${u.id}`, { role }), `${u.full_name} is now ${role}.`)}>
-                            <SelectTrigger aria-label={`Role for ${u.full_name}`} className="w-36 sm:w-48"><SelectValue /></SelectTrigger>
-                            <SelectContent position="popper">
-                              {roleItems}
-                              <SelectItem value="removed">Removed, no access</SelectItem>
-                            </SelectContent>
-                          </Select>
-                        )}
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                </TableBody>
-              </Table>
-            )}
-          </Panel>
-          <Panel id="credit" title="Claude credit">
-            {/* Anthropic has no API for the balance, so this links to the page that shows it */}
-            <p>
-              See what is left, or add more, on the{' '}
-              <a className="font-medium text-primary underline underline-offset-4" href="https://platform.claude.com/spending/billing" target="_blank" rel="noreferrer">Claude billing page</a>.
-              You need a sign-in for Koya’s Claude Console account.
-            </p>
-            <p className="text-muted-foreground">Turn on auto-reload there, so writing proposals does not stop when the credit runs out.</p>
-          </Panel>
-        </div>
+        <Panel id="people" title="People" description="When someone leaves, set their role to removed. They lose access at once, and their proposals stay.">
+          {!users && !message.error && <LoadingRows what="people" />}
+          {users && (
+            <Table>
+              <TableHeader><TableRow className="[&>th]:text-muted-foreground"><TableHead className="pl-0">Name</TableHead><TableHead className="w-0">Role</TableHead></TableRow></TableHeader>
+              <TableBody>
+                {users.map((u) => (
+                  <TableRow key={u.id}>
+                    <TableCell className="py-3 pl-0 whitespace-normal wrap-anywhere">
+                      <span className="font-medium">{u.full_name}</span>
+                      <span className="block text-muted-foreground">{u.email}</span>
+                      {u.id !== me.id && u.role !== 'removed' && (
+                        <Button variant="link" className="h-auto p-0" disabled={busy} aria-label={`Reset password for ${u.full_name}`} onClick={() => setResetting(u)}>Reset password</Button>
+                      )}
+                    </TableCell>
+                    <TableCell className="pr-1">
+                      {u.id === me.id ? 'Admin (you)' : (
+                        <Select value={u.role} disabled={busy} onValueChange={(role) => run(() => api.patch(`/users/${u.id}`, { role }), `${u.full_name} is now ${role}.`)}>
+                          <SelectTrigger aria-label={`Role for ${u.full_name}`} className="w-36 sm:w-48"><SelectValue /></SelectTrigger>
+                          <SelectContent position="popper">
+                            {roleItems}
+                            <SelectItem value="removed">Removed, no access</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </Panel>
         <Panel id="add" title="Add someone" description="Salespeople write and submit their own proposals. Approvers review what is submitted. Admins can do everything, including approving their own.">
           {/* A new key empties the form. A plain reset would leave the last role picked. */}
           <form key={added} className="grid gap-4" onSubmit={add}>

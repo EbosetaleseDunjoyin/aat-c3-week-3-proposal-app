@@ -40,7 +40,7 @@
 | 27 | Submit with a new client email typed but not saved | Pass: blocked, and says what to save |
 | 28 | Money written as NGN4,500,000, N4.5m or USD500, or matching only the call date | Pass: flagged |
 | 29 | A price given in another box, or missing from the attached text | Pass: kept, or replaced with a question |
-| 30 | Opening the call details while a section has unsaved text | Pass: the text is still there |
+| 30 | Opening the call details while the proposal has unsaved text | Pass: the text is still there |
 | 31 | Downloading the PDF before approval | Pass: every page says "Draft, not approved" |
 | 32 | A removed team member uses the app | Pass: refused at once, and can be restored |
 | 33 | The API starts on Vercel with a localhost link address | Pass: refuses to start |
@@ -54,7 +54,7 @@
 | 41 | The answer to "Save" is lost and the salesperson saves again | Pass: one proposal |
 | 42 | Two salespeople have the same client | Pass: both, and the approver, are told. Neither salesperson can open the other's proposal |
 | 43 | The Claude credit runs out | Pass: says so, and the draft is kept |
-| 44 | Filtering the list by stage, then searching | Pass: the counts match the rows, and show where the matches are |
+| 44 | Filtering the list by stage, then searching | Pass: the counts match the rows, and show where the matches are. Sent proposals are split by the client's answer |
 | 45 | Going back from a new proposal with something typed | Pass: asks first, and keeps the text if you stay |
 | 46 | An admin adds an approver, then someone else | Pass: right role, and the form starts again at salesperson |
 | 47 | Every screen on a 360-pixel-wide phone | Pass: nothing is cut off or sticks out sideways |
@@ -62,7 +62,7 @@
 | 49 | Filling in the client and call details from a PDF | Pass: only empty boxes are filled, and it says what was filled, kept and not found. An email or date that could not be saved is left blank |
 | 50 | A file for the call details that is too large, mislabelled, damaged, password-protected or about something else | Pass: refused or nothing filled, with the reason |
 | 51 | Required fields | Pass: a red asterisk on each, and on no others |
-| 52 | One person saves two sections in quick succession | Pass: both are saved. A change by someone else is still caught |
+| 52 | One person accepts two rewritten sections in quick succession | Pass: both are saved. A change by someone else is still caught |
 | 53 | Light, dark, or the same as the computer | Pass: remembered, no white flash, readable on every main screen. The client's page stays white |
 | 54 | Pages while they load, and when a load fails | Pass: grey shapes where the content will be, with the words only for screen readers. After a failure, the message and no shapes |
 | 55 | Saving without a client email or call date | Pass: refused by the form and by the API |
@@ -87,6 +87,32 @@
 | 74 | A second file is about another client | Pass: asks first. Then the first client's details and file are gone, or the second file is not used |
 | 75 | A proposal is submitted for approval | Pass: one email to everyone who can approve it, again after changes. It is still submitted when the email fails |
 | 76 | The steps GitHub runs on each push | The install, type check, API tests and build pass in a clean copy on this computer. Not yet run on GitHub |
+| 77 | A client's link without its password, or with a wrong one | Pass: neither the page nor the PDF opens, and nothing about the proposal is in the page. Stopped after 20 tries, and other links still open |
+| 78 | The password typed in small letters, with a space or a long dash | Pass: opens |
+| 79 | The password in emails, the log or the client's page | Pass: in none of them. The email only says that it is coming |
+| 80 | A link from before there were passwords | Pass: opens without one, and cannot be used to approve |
+| 81 | The client approves on their page, twice, or while the email is still going out | Pass: recorded once with the name and time, the salesperson gets one email, and delivery finishes |
+| 82 | The client approves an archived proposal, or through a closed link | Pass: refused |
+| 83 | Reopening a proposal that the client has approved | Pass: refused, so the text stays what they approved |
+| 84 | Editing several sections at once | Pass: one save and one line in the log. A blank section or a colleague's newer version stops all of it, and the typed text stays |
+| 85 | Saving the call details | Pass: the proposal is written once, also after a reload. It asks before replacing one, and the details are saved either way |
+| 86 | The client asks for a change on their page | Pass: recorded with the name, time and request, the salesperson gets one email, and the list says "Client wants changes" |
+| 87 | The client tries to approve after asking for a change | Pass: refused, before and during the revision. They can approve once the updated version is approved by Koya |
+| 88 | The client opens the link while the proposal is being revised | Pass: the page says an updated version is coming. None of the new text is sent to it, and the PDF does not open |
+| 89 | The whole round: asked, revised, approved again, sent, approved by the client | Pass: one email about the updated version, same link and password, every step in the log |
+| 90 | The client answers from a page that was left open on the older version | Pass: refused, and asked to reload |
+| 91 | Revising a sent proposal when the client did not ask, or changing its email address | Pass: refused |
+| 92 | The client rejects, with or without a reason, twice, or after another answer | Pass: recorded once with the name, time and reason, and the salesperson gets one email. Refused after approving or asking for a change |
+| 93 | A new offer after a rejection | Pass: revised, approved by Koya again, sent on the same link, and the client can answer again |
+| 94 | The PDF in the client's email | Pass: does not open without the password or with a wrong one, opens with the right one. The stored PDF stays open |
+| 95 | The button in the email, and names or text with HTML in them | Pass: the button goes to the client's page, the plain link is under it, and typed text stays text |
+| 96 | Notifications for each role | Pass: each person sees only what is for them, never what they did themselves, and it counts as new until they look |
+| 97 | A failure on the server | Pass: on the Problems page with the reference the person saw, and without the link's secret part or the password. The person still gets their answer when saving it fails |
+| 98 | A colleague reports an error, or something that gave none | Pass: added to their own error, or a new entry. Someone else's error cannot be added to |
+| 99 | Gmail is not set up | Pass: said on the proposal, and not listed as a problem |
+| 100 | Claude's cost, also for an answer that could not be used | Pass: counted for the person and the kind of work. A model without a known price is pointed out, not counted as free |
+| 101 | A salesperson or approver opens reports, usage or problems, also by typing the address | Pass: refused, and nothing is shown |
+| 102 | The menu and the new pages at 360, 390, 768, 1024 and 1280 pixels | Pass: nothing sticks out. On small screens the menu keeps the keyboard inside it, and closes with Escape or after a choice |
 
 ## Live Claude results
 
@@ -122,6 +148,7 @@ Earlier runs with Haiku 5.5 and Sonnet 5 showed both asking needless questions a
 - **Unreadable PDFs.** A damaged or password-protected PDF showed Claude's technical error. It now says what is wrong and what to do.
 - **Mistaken for someone else.** Saving a second section before the first had finished was refused with "Someone changed this proposal". Saves on the page now wait their turn.
 - **Hidden recipient.** On a short window, the approval dialog opened scrolled past the client's address. The address and the button now always show together.
+- **The menu closed by itself.** On a phone, a tap on the menu button within a tenth of a second after using the menu opened it and closed it again. The shade behind it now stays until the menu is gone.
 
 ## Problems a later review found
 

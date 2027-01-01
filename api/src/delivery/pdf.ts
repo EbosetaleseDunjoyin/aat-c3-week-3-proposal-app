@@ -18,7 +18,11 @@ export interface PdfInput {
   date_of_call: string | null;
   content: Content;
   draft: boolean;
+  /** What opens the file. Without one, anyone who has it can read it. */
+  password?: string | null;
 }
+
+export const pdfName = (company: string) => `${company.replace(/[^\w -]+/g, '').trim() || 'Koya'} proposal.pdf`;
 
 export function renderPdf(p: PdfInput): Promise<Buffer> {
   return new Promise((resolve, reject) => {
@@ -27,6 +31,7 @@ export function renderPdf(p: PdfInput): Promise<Buffer> {
       margins: { top: 64, bottom: 72, left: 64, right: 64 },
       bufferPages: true,
       font: REGULAR,
+      ...(p.password && { userPassword: p.password, pdfVersion: '1.6' as const }), // 1.6 is the newest that every reader opens with a password
       info: { Title: `Proposal for ${p.company_name}`, Author: 'Koya Talent' },
     });
     const chunks: Buffer[] = [];

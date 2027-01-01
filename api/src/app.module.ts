@@ -14,6 +14,8 @@ import { ErrorFilter } from './errors.js';
 import { Limits } from './limits.js';
 import { ProposalsController, PublicController } from './proposals/proposals.controller.js';
 import { ProposalsService } from './proposals/proposals.service.js';
+import { Problems } from './reports/problems.js';
+import { ReportsController } from './reports/reports.controller.js';
 import { UsersController } from './users/users.controller.js';
 
 @Public()
@@ -26,10 +28,11 @@ class HealthController {
 }
 
 @Module({
-  controllers: [HealthController, AuthController, UsersController, ProposalsController, PublicController],
+  controllers: [HealthController, AuthController, UsersController, ProposalsController, PublicController, ReportsController],
   providers: [
     ProposalsService,
     Limits,
+    Problems,
     { provide: Db, useClass: SupabaseDb },
     { provide: Identity, useClass: SupabaseIdentity },
     { provide: Writer, useClass: ClaudeWriter },

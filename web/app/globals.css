@@ -53,6 +53,12 @@
   --ring: #63c9ae;
 }
 
+@theme {
+  /* Both moved up by the width of the menu, which is there from lg: what is next to it has as much room as it had before */
+  --breakpoint-lg: 80rem;
+  --breakpoint-xl: 96rem;
+}
+
 @theme inline {
   --font-sans: var(--font-plex), ui-sans-serif, system-ui, sans-serif;
   --font-heading: var(--font-sans);
@@ -90,7 +96,7 @@
 
 @layer base {
   * { @apply border-border outline-ring/50; }
-  html { scroll-padding-top: 5rem; } /* what is scrolled to stops below the top bar */
+  html { @apply scroll-pt-18 scroll-pb-28 lg:scroll-pt-6; } /* what is scrolled to stops clear of the top bar, and of buttons that stay in view at the bottom */
   body { @apply bg-background font-sans text-foreground antialiased; }
   /* The label of a required field (components/field.tsx). Screen readers already say "required", so the second line, where it is understood, keeps them from adding "star". */
   label:has(:required) > span:first-child::after {

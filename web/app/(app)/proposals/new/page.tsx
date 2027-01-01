@@ -16,20 +16,22 @@ export default function NewProposal() {
       <div className="grid gap-2">
         <BackLink unsaved={typed} />
         <h1>New proposal</h1>
-        <p className="max-w-prose text-muted-foreground">Start with a file from the call, or fill it in yourself. Next, you can attach supporting material and have the draft written.</p>
+        <p className="max-w-prose text-muted-foreground">Start with a file from the call, or fill it in yourself. Claude writes the draft when you save. To attach more material first, save without writing.</p>
       </div>
       <IntakeForm
         initial={{ salesperson_name: me.full_name }}
-        action="Save and continue"
+        action="Save and write the proposal"
+        optional
         onEdit={() => setTyped(true)}
-        onSave={async (values, separate, files) => {
+        onSave={async (values, separate, files, write) => {
           const p = await api.post<Proposal>('/proposals', separate ? { ...values, separate } : values);
+          let whole = true;
           for (const file of files) {
             // Not an error on this page: saving again would make a second proposal
             await api.upload(`/proposals/${p.id}/materials`, file)
-              .catch((e) => alert(`The proposal is saved, but ${file.name} is not attached. ${errorText(e)} You can attach it on the next page.`));
+              .catch((e) => { whole = false; alert(`The proposal is saved, but ${file.name} is not attached. ${errorText(e)} You can attach it on the next page, and have the proposal written there.`); });
           }
-          router.push(`/proposals/${p.id}`);
+          router.push(`/proposals/${p.id}${write && whole ? '#write' : ''}`); // the page starts the writing
         }}
       />
     </div>

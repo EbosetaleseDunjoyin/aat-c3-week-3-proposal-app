@@ -1,5 +1,6 @@
 import net from 'node:net';
 import nodemailer from 'nodemailer';
+import { asHtml } from '../src/delivery/email.js';
 import { MailError, sendVia } from '../src/delivery/mailer.js';
 
 /** A tiny SMTP server that misbehaves at one stage. */
@@ -58,5 +59,21 @@ describe('knowing whether the client got the email', () => {
     const { delivered, error } = await attempt(stage);
     expect(delivered).toBe(1);
     expect(error).toMatchObject({ maybeSent: true });
+  });
+});
+
+describe('the email as HTML', () => {
+  beforeAll(() => void (process.env.WEB_URL = 'https://proposals.example/'));
+  it('turns our own link into a button, and keeps the link for when that does not work', () => {
+    const html = asHtml('Hi Amara,\n\nYou can view the proposal here: https://proposals.example/p/abc_-1\n\nBest regards,\nSam\n');
+    expect(html).toMatch(/<p[^>]*>You can view the proposal here:<\/p>\s*<p[^>]*><a href="https:\/\/proposals\.example\/p\/abc_-1"[^>]*>View the proposal<\/a>/);
+    expect(html.match(/href="https:\/\/proposals\.example\/p\/abc_-1"/g)).toHaveLength(2);
+    expect(html).toContain('Best regards,<br>Sam');
+    expect(asHtml('See it here: https://proposals.example/proposals/1')).toContain('>Open the proposal</a>');
+  });
+  it('shows what people typed as text, and only links to us', () => {
+    const html = asHtml('<img src=x onerror="a()"> & more\n\nSee https://evil.example/p/1\n\nhttps://proposals.example/p/1 is ours');
+    expect(html).not.toMatch(/<img|<a /);
+    expect(html).toContain('&#60;img src=x onerror=&#34;a()&#34;&#62; &#38; more');
   });
 });

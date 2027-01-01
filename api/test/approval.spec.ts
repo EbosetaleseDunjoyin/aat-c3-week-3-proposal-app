@@ -8,6 +8,9 @@ beforeAll(async () => void (t = await start()));
 beforeEach(() => t.reset());
 afterAll(() => t.stop());
 
+/** Opens a client's link the way the client does. */
+const visit = (p: { share_token: string; share_password: string }, path = '') =>
+  t.http().get(`/public/${p.share_token}${path}`).set('Authorization', `Bearer ${p.share_password}`);
 const status = async (id: string) => (await t.ada.get(`/proposals/${id}`)).body.status;
 
 describe('nothing is sent before approval (5, 8, 10)', () => {
@@ -77,6 +80,7 @@ describe('approve and send (6, 9)', () => {
     expect(email).toMatchObject({ to: INTAKE.client_email, subject: 'Proposal for Lumen Health', replyTo: 'sam@koya.example' });
     expect(email.text).toContain(`https://proposals.example/p/${body.share_token}`);
     expect(email.text).toContain('Hi Amara Obi');
+    expect(email.attachments).toMatchObject([{ filename: 'Lumen Health proposal.pdf', contentType: 'application/pdf' }]);
     expect((await t.events(p.id)).map((e) => e.step ?? e.action)).toEqual(['create', 'generate', 'submit', 'alert', 'approve', 'started', 'pdf', 'storage', 'email', 'sent']);
   });
   it('sends the client’s replies to whoever sends it when the owner has left', async () => {
@@ -154,11 +158,11 @@ describe('changes (13, 14, 19)', () => {
     await t.ava.post(`/proposals/${p.id}/request-changes`, { version: p.version, comment: '  ' }).expect(400);
     const { body } = await t.ava.post(`/proposals/${p.id}/request-changes`, { version: p.version, comment: 'Add phases' }).expect(201);
     expect(body).toMatchObject({ status: 'changes_requested', review_comment: 'Add phases' });
-    await t.sam.put(`/proposals/${p.id}/sections/timeline`, { version: body.version, text: 'Two phases' }).expect(200);
+    await t.sam.put(`/proposals/${p.id}/sections`, { version: body.version, content: { timeline: 'Two phases' } }).expect(200);
   });
   it('locks the text while it waits for approval', async () => {
     const p = await t.proposal(t.sam, 'pending');
-    await t.sam.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: 'x' }).expect(409);
+    await t.sam.put(`/proposals/${p.id}/sections`, { version: p.version, content: { pricing: 'x' } }).expect(409);
     await t.sam.patch(`/proposals/${p.id}`, { version: p.version, client_email: 'evil@example.com' }).expect(409);
     await t.sam.post(`/proposals/${p.id}/materials`, { name: 'n', text: 'x' }).expect(409);
     await t.sam.post(`/proposals/${p.id}/generate`, { version: p.version }).expect(409);
@@ -178,8 +182,8 @@ describe('changes (13, 14, 19)', () => {
   });
   it('refuses a stale edit and a stale approval', async () => {
     const p = await t.proposal(t.sam);
-    await t.ada.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: 'From Ada' }).expect(200);
-    await t.sam.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: 'From Sam' }).expect(409);
+    await t.ada.put(`/proposals/${p.id}/sections`, { version: p.version, content: { pricing: 'From Ada' } }).expect(200);
+    await t.sam.put(`/proposals/${p.id}/sections`, { version: p.version, content: { pricing: 'From Sam' } }).expect(409);
     const now = (await t.sam.get(`/proposals/${p.id}`)).body;
     expect(now.content.pricing).toBe('From Ada');
     const submitted = (await t.sam.post(`/proposals/${p.id}/submit`, { version: now.version }).expect(201)).body;
@@ -282,13 +286,13 @@ describe('failures name the step and stay safe (7, 16, 17)', () => {
 describe('private link (24)', () => {
   it('opens only after approval, and shows only what the client should see', async () => {
     const p = await t.proposal(t.sam, 'pending');
-    await t.http().get(`/public/${p.share_token}`).expect(404);
-    await t.http().get(`/public/${p.share_token}/pdf`).expect(404);
+    await visit(p).expect(404);
+    await visit(p, '/pdf').expect(404);
     await t.http().get('/public/guess').expect(404);
     await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
-    const { body } = await t.http().get(`/public/${p.share_token}`).expect(200);
-    expect(Object.keys(body).sort()).toEqual(['client_name', 'company_name', 'content', 'date_of_call', 'salesperson_name']);
-    const pdf = await t.http().get(`/public/${p.share_token}/pdf`).expect(200);
+    const { body } = await visit(p).expect(200);
+    expect(Object.keys(body).sort()).toEqual(['accepted_at', 'accepted_by', 'can_answer', 'client_asked_at', 'client_name', 'client_rejected', 'client_request', 'company_name', 'content', 'date_of_call', 'edition', 'salesperson_name']);
+    const pdf = await visit(p, '/pdf').expect(200);
     expect(pdf.headers['content-type']).toBe('application/pdf');
     expect(p.share_token.length).toBeGreaterThanOrEqual(43);
   });
@@ -297,8 +301,8 @@ describe('private link (24)', () => {
     t.files.failPut = true;
     const { body } = await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
     expect(body).toMatchObject({ status: 'approved', last_error: { step: 'storage' } });
-    await t.http().get(`/public/${p.share_token}`).expect(200);
-    const pdf = await t.http().get(`/public/${p.share_token}/pdf`).buffer(true).parse((res, done) => {
+    await visit(p).expect(200);
+    const pdf = await visit(p, '/pdf').buffer(true).parse((res, done) => {
       const parts: Buffer[] = [];
       res.on('data', (part: Buffer) => parts.push(part)).on('end', () => done(null, Buffer.concat(parts)));
     }).expect(200);
@@ -306,8 +310,8 @@ describe('private link (24)', () => {
     expect(text).toContain(`Proposal for ${INTAKE.company_name}`);
     expect(text).not.toMatch(/draft/i);
     await t.sam.post(`/proposals/${p.id}/reopen`).expect(201);
-    await t.http().get(`/public/${p.share_token}`).expect(404);
-    await t.http().get(`/public/${p.share_token}/pdf`).expect(404);
+    await visit(p).expect(404);
+    await visit(p, '/pdf').expect(404);
   });
 });
 
@@ -316,20 +320,20 @@ describe('closing the client’s link', () => {
     const p = await t.proposal(t.sam, 'pending');
     return (await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201)).body;
   };
-  const opens = async (token: string, status: number) => {
-    await t.http().get(`/public/${token}`).expect(status);
-    await t.http().get(`/public/${token}/pdf`).expect(status);
+  const opens = async (p: Parameters<typeof visit>[0], status: number) => {
+    await visit(p).expect(status);
+    await visit(p, '/pdf').expect(status);
   };
   it('shuts out everyone who has it, and can be undone', async () => {
     const p = await sent();
     expect(p.link_closed_at).toBeNull();
-    await opens(p.share_token, 200);
+    await opens(p, 200);
     const { body } = await t.sam.post(`/proposals/${p.id}/close-link`).expect(201);
     expect(body).toMatchObject({ status: 'sent', link_closed_at: expect.any(String) });
-    await opens(p.share_token, 404);
+    await opens(p, 404);
     await t.sam.post(`/proposals/${p.id}/close-link`).expect(409);
     expect((await t.sam.post(`/proposals/${p.id}/open-link`).expect(201)).body.link_closed_at).toBeNull();
-    await opens(p.share_token, 200);
+    await opens(p, 200);
     await t.sam.post(`/proposals/${p.id}/open-link`).expect(409);
     expect((await t.events(p.id)).slice(-2).map((e) => e.action)).toEqual(['close_link', 'open_link']);
   });
@@ -337,9 +341,9 @@ describe('closing the client’s link', () => {
     const p = await sent();
     await t.sam.post(`/proposals/${p.id}/archive`).expect(201);
     expect((await t.sam.post(`/proposals/${p.id}/close-link`).expect(201)).body.archived_at).not.toBeNull();
-    await opens(p.share_token, 404);
+    await opens(p, 404);
     await t.sam.post(`/proposals/${p.id}/restore`).expect(201);
-    await opens(p.share_token, 404);
+    await opens(p, 404);
   });
   it('is for the owner and admins, and only for what was sent', async () => {
     const p = await sent();
@@ -370,7 +374,7 @@ describe('archiving', () => {
     t.writer.calls = [];
     const { body } = await t.sam.post(`/proposals/${p.id}/submit`, { version }).expect(409);
     expect(body.message).toBe('This proposal is archived. Restore it first.');
-    await t.sam.put(`/proposals/${p.id}/sections/pricing`, { version, text: 'x' }).expect(409);
+    await t.sam.put(`/proposals/${p.id}/sections`, { version, content: { pricing: 'x' } }).expect(409);
     await t.sam.post(`/proposals/${p.id}/generate`, { version }).expect(409);
     await t.sam.post(`/proposals/${p.id}/sections/pricing/regenerate`, {}).expect(409);
     await t.sam.post(`/proposals/${p.id}/archive`).expect(409);
@@ -405,8 +409,8 @@ describe('archiving', () => {
     const p = await t.proposal(t.sam, 'pending');
     await t.ava.post(`/proposals/${p.id}/approve`, { version: p.version }).expect(201);
     await t.sam.post(`/proposals/${p.id}/archive`).expect(201);
-    await t.http().get(`/public/${p.share_token}`).expect(200);
-    await t.http().get(`/public/${p.share_token}/pdf`).expect(200);
+    await visit(p).expect(200);
+    await visit(p, '/pdf').expect(200);
   });
   it('still warns about the same client, and says that the other one is archived', async () => {
     const intake = { ...INTAKE, client_email: 'ola@baobab.example', company_name: 'Baobab' };

@@ -1,4 +1,5 @@
 'use client';
+import { Sparkles } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { api, errorText } from '@/lib/api';
 import { type Proposal, type SectionKey, SECTIONS } from '@/lib/types';
@@ -14,30 +15,34 @@ const NOTE = 'border-l-4 border-highlighter pl-3 text-sm';
 interface Props {
   proposal: Proposal;
   section: SectionKey;
+  /** Whether Claude may be asked for a new version. Not while the whole proposal is being edited. */
   editable: boolean;
+  /** The text being edited, which the page saves together with the other sections. Undefined when nobody is editing. */
+  draft?: string;
+  /** While that is being saved. */
+  saving: boolean;
+  onDraft: (text: string) => void;
   onSave: (text: string) => Promise<void>;
   onUnsaved: (what: string, unsaved: boolean) => void;
 }
 
-export function Section({ proposal: p, section, editable, onSave, onUnsaved }: Props) {
+export function Section({ proposal: p, section, editable, draft, saving, onDraft, onSave, onUnsaved }: Props) {
   const text = p.content![section];
-  const [mode, setMode] = useState<'read' | 'edit' | 'rewrite'>('read');
-  const [draft, setDraft] = useState('');
+  const [open, setOpen] = useState(false);
   const [instruction, setInstruction] = useState('');
   const [suggestion, setSuggestion] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
 
   const title = SECTIONS[section];
-  // Anything open counts: typed text, an instruction, or a suggestion nobody has accepted yet
-  const open = mode !== 'read';
+  // An instruction counts, and so does a suggestion nobody has accepted yet
   useEffect(() => onUnsaved(title, open), [onUnsaved, title, open]);
 
   const questions = p.checks.open_gaps.filter((g) => g.section === section);
   const figures = p.checks.unmatched_figures.filter((f) => f.section === section).map((f) => f.figure);
 
   function close() {
-    setMode('read');
+    setOpen(false);
     setSuggestion(null);
     setInstruction('');
     setError('');
@@ -70,24 +75,13 @@ export function Section({ proposal: p, section, editable, onSave, onUnsaved }: P
     <section id={section} aria-labelledby={`${section}-title`} aria-busy={busy} className="grid gap-3">
       <div className="flex items-center justify-between gap-4">
         <h2 className="text-xl text-primary" id={`${section}-title`}>{title}</h2>
-        {editable && mode === 'read' && (
-          <div className="flex shrink-0">
-            <Button id={`edit-${section}`} variant="ghost" size="sm" onClick={() => { setDraft(text); setMode('edit'); }} aria-label={`Edit ${title}`}>Edit</Button>
-            <Button variant="ghost" size="sm" onClick={() => setMode('rewrite')} aria-label={`Rewrite ${title} with Claude`}>Rewrite</Button>
-          </div>
-        )}
+        {editable && !open && <Button variant="ghost" size="sm" className="shrink-0" onClick={() => setOpen(true)} aria-label={`Rewrite ${title} with Claude`}><Sparkles aria-hidden />Rewrite</Button>}
       </div>
 
-      {mode === 'edit' ? (
-        <div className="grid gap-4">
-          <Field label={<span className="sr-only">{title} text</span>} hint="Start a line with “- ” to make a list item.">
-            <Textarea className="leading-relaxed md:text-base" value={draft} rows={Math.max(5, draft.split('\n').length + Math.ceil(draft.length / 80))} autoFocus onChange={(e) => setDraft(e.target.value)} />
-          </Field>
-          <div className="flex flex-wrap gap-2">
-            <Button disabled={busy || !draft.trim()} onClick={() => save(draft)}>{busy ? 'Saving…' : 'Save section'}</Button>
-            <Button variant="outline" disabled={busy} onClick={close}>Cancel</Button>
-          </div>
-        </div>
+      {draft !== undefined ? (
+        <Field label={<span className="sr-only">{title} text</span>}>
+          <Textarea className="leading-relaxed md:text-base" value={draft} maxLength={20_000} disabled={saving} rows={Math.max(3, draft.split('\n').length + Math.ceil(draft.length / 80))} onChange={(e) => onDraft(e.target.value)} />
+        </Field>
       ) : (
         <>
           {suggestion !== null && <h3>Current version</h3>}
@@ -95,7 +89,7 @@ export function Section({ proposal: p, section, editable, onSave, onUnsaved }: P
         </>
       )}
 
-      {mode === 'rewrite' && suggestion === null && (
+      {open && suggestion === null && (
         <form className="grid gap-4" onSubmit={(e) => { e.preventDefault(); suggest(); }}>
           <Field label="What should change?" hint="Leave this blank for a better version of the same content.">
             <Input value={instruction} maxLength={2000} autoFocus onChange={(e) => setInstruction(e.target.value)} placeholder="For example: split the price into two payments" />

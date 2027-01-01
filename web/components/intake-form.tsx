@@ -1,4 +1,5 @@
 'use client';
+import { Save } from 'lucide-react';
 import Link from 'next/link';
 import { useRef, useState } from 'react';
 import { api, ApiError, errorText } from '@/lib/api';
@@ -48,20 +49,24 @@ function sameName(one: string, other: string) {
 interface Props {
   initial?: Partial<Intake>;
   action: string;
+  /** Whether it can also be saved without having the proposal written. */
+  optional?: boolean;
   disabled?: boolean;
   onEdit?: () => void;
   /**
    * separate: the person was told that this client and call date have a proposal, and wants another.
    * files: what the boxes were filled in from, to attach once the rest is saved.
+   * write: the person also wants the proposal written.
    */
-  onSave: (values: Record<string, string>, separate: boolean, files: File[]) => Promise<unknown>;
+  onSave: (values: Record<string, string>, separate: boolean, files: File[], write: boolean) => Promise<unknown>;
 }
 
-export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: Props) {
+export function IntakeForm({ initial = {}, action, optional, disabled, onEdit, onSave }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const existing = error instanceof ApiError ? error.existing : undefined; // null when it is someone else's
   const form = useRef<HTMLFormElement>(null);
+  const write = useRef(true); // which button was pressed, also for the question about a separate proposal
   const [reading, setReading] = useState(false);
   const [fileError, setFileError] = useState('');
   const [result, setResult] = useState<string[]>([]);
@@ -113,7 +118,7 @@ export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: P
     setBusy(true);
     setError(null);
     try {
-      await onSave(values, separate, files);
+      await onSave(values, separate, files, write.current);
     } catch (e) {
       setError(e);
     } finally {
@@ -126,7 +131,7 @@ export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: P
   );
 
   return (
-    <form ref={form} onSubmit={(e) => { e.preventDefault(); save(); }} onInput={(e) => (e.target as HTMLInputElement).type !== 'file' && onEdit?.()}>
+    <form ref={form} onSubmit={(e) => { e.preventDefault(); write.current = (e.nativeEvent as SubmitEvent).submitter?.id !== 'only-save'; save(); }} onInput={(e) => (e.target as HTMLInputElement).type !== 'file' && onEdit?.()}>
       <fieldset disabled={disabled || busy} className="grid min-w-0 gap-5">
         {!disabled && (
           <Panel
@@ -159,15 +164,24 @@ export function IntakeForm({ initial = {}, action, disabled, onEdit, onSave }: P
             ))}
           </Panel>
         ))}
-        <Problem>{error ? errorText(error) : ''}</Problem>
-        {existing !== undefined && (
-          <div className="flex flex-wrap gap-2">
-            {existing && <Button asChild variant="outline"><Link href={`/proposals/${existing}`} target="_blank">Open it in a new tab</Link></Button>}
-            {/* Not a submit button: Enter would press it, as the first one in the form */}
-            <Button type="button" variant="outline" disabled={reading} onClick={() => form.current!.reportValidity() && save(true)}>Save it as a separate proposal</Button>
+        {!disabled && (
+          // Stays in view, with what went wrong, wherever they are in the form
+          <div className="sticky bottom-3 z-10 grid gap-3 rounded-xl bg-card p-3 shadow-sheet ring-1 ring-foreground/10">
+            <Problem>{error ? errorText(error) : ''}</Problem>
+            {existing !== undefined && (
+              <div className="flex flex-wrap gap-2">
+                {existing && <Button asChild variant="outline"><Link href={`/proposals/${existing}`} target="_blank">Open it in a new tab</Link></Button>}
+                {/* Not a submit button: Enter would press it, as the first one in the form */}
+                <Button type="button" variant="outline" disabled={reading} onClick={() => form.current!.reportValidity() && save(true)}>Save it as a separate proposal</Button>
+              </div>
+            )}
+            {/* The main one is first on the page, because Enter presses the first. On a computer it is shown last */}
+            <div className="flex flex-wrap gap-2 sm:flex-row-reverse">
+              <Button disabled={reading} className="max-sm:w-full"><Save aria-hidden />{busy ? 'Saving…' : action}</Button>
+              {optional && <Button id="only-save" variant="outline" disabled={reading} className="max-sm:w-full">Save without writing</Button>}
+            </div>
           </div>
         )}
-        {!disabled && <Button disabled={reading} className="w-full sm:w-fit sm:justify-self-end">{busy ? 'Saving…' : action}</Button>}
       </fieldset>
     </form>
   );

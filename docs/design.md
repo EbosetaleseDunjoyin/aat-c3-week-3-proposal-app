@@ -15,7 +15,7 @@ Koya's sales team writes each proposal by hand after a discovery call. It is slo
 **My calls, please correct any that are wrong**
 - **One model does the writing.** It writes the proposal content that fills both the PDF and the private page. Ordinary code then builds the PDF file and creates the link, because a link must be random and unguessable, and the PDF must match the approved text exactly.
 - The model is `claude-haiku-5-5`, held in one setting (`CLAUDE_MODEL`). A proposal costs about $0.004, against about $0.04 with `claude-sonnet-5-5`. Run `npm run test:live` before switching.
-- The email carries the link only, as in your template. The client can download the PDF from that page.
+- The email carried the link only, as in your template. Since 1 January 2027 it also carries the PDF, at your request. It is locked with the password of the link, because an open one would undo that password.
 - An approver who is not an admin cannot approve a proposal they own.
 - Admins still submit before approving, so every proposal has the same record. An admin approving their own is marked "self-approved" in the log.
 - Both apps are hosted on Vercel.
@@ -44,6 +44,7 @@ draft ──submit──> pending_approval ──approve──> approved ──>
   ^                    │                          │   ^         │
   └─ changes_requested <┘ (comment required)      │   └─────────┘ delivery failed: error shown, "Send again"
   └──────────────── reopen (clears approval) ─────┘
+  └──────────────── reopen, only after a change request or a rejection ─── sent
 ```
 One click on Approve runs approve, then send. The approval is saved before delivery begins, so nothing can be emailed without it. If delivery fails, the approval stands and only delivery is retried. Content is editable only in `draft` and `changes_requested`.
 
@@ -58,6 +59,8 @@ Archiving is not a status. It sets `archived_at`, which takes the proposal off t
 | Approve or request changes | – | yes, except their own | yes, everything |
 | Retry a failed delivery, reopen, archive, restore | own | – | all |
 | Manage users and roles | – | – | yes |
+| Reports, Claude usage, problems | – | – | yes |
+| Notifications, report a problem | own | yes | yes |
 
 Roles live in a `profiles` table, never in Supabase user metadata, which users can edit themselves. There is no public sign-up.
 
@@ -73,22 +76,48 @@ Roles live in a `profiles` table, never in Supabase user metadata, which users c
 
 **Filling in the call details from a file.** `POST /proposals/read-file` takes one PDF, TXT or MD file and returns the client's name, email and company, the call date, and text for the six boxes under "What they told you" and "What you will offer". The salesperson is not read from the file, because the form already has the person filling it in. An email or date that could not be saved comes back blank. The request itself saves nothing. If the file names another company than the form (or another person, when there is no company), the form asks, and then either replaces everything or leaves the file out. Otherwise the form fills only empty boxes, and the salesperson checks them before saving. On saving, the web app attaches the file to the proposal as supporting material, so people can look back at it. If the salesperson corrected a price that the file gives, Claude uses theirs and asks which is right. If the file cannot be attached, the proposal is still saved and the app says so. A client's budget or hoped-for date is never taken as our price or timeline.
 
+**Writing on save.** Saving new call details runs `generate` straight after, from the web app, once the files are attached. The new-proposal page opens the proposal at `#write`, and the proposal page removes that before it starts, so a reload does not write twice. When there is text already, it asks first. It does not start when a file could not be attached or while text is being edited.
+
+**Editing.** One edit covers all seven sections. `PUT /proposals/:id/sections` takes the version and the sections that changed, and saves all of them or none. Accepting a rewritten section uses it too. The web app keeps only what was typed, so a section nobody touched is never sent.
+
 **Regenerating a section.** The salesperson adds an optional instruction. The new version appears beside the current one and nothing is saved until they accept it, so neither the section nor the rest can be lost.
 
-**Approve and send.** The button opens a confirmation showing the recipient address and the email text. Then: save approval → claim for sending (blocks double sends) → create PDF → store it → email the link → mark sent. Each step's result is logged by name. If the email went out but the final save failed, or the server died mid-send, the proposal stays in `sending` and asks the owner or an admin to check Gmail Sent, then mark it sent or retry. It never resends by itself. The client's link opens once the proposal is approved, so it can also be sent by hand if the email cannot go out. Reopening closes it. After sending, `close-link` and `open-link` set and clear `link_closed_at`, which `proposal_by_token` checks. This also works on an archived proposal.
+**Approve and send.** The button opens a confirmation showing the recipient address and the email text. Then: save approval → claim for sending (blocks double sends) → create PDF → store it → email the link and the PDF → mark sent. Each step's result is logged by name. If the email went out but the final save failed, or the server died mid-send, the proposal stays in `sending` and asks the owner or an admin to check Gmail Sent, then mark it sent or retry. It never resends by itself. The client's link opens once the proposal is approved, so it can also be sent by hand if the email cannot go out. Reopening closes it, unless the client asked for a change: then it opens without any of the text. After sending, `close-link` and `open-link` set and clear `link_closed_at`, which `proposal_by_token` checks. This also works on an archived proposal.
 
 Replies go to the owner, or to the person sending when the owner has been removed.
 
+**Emails.** Each one is written once, as text. `asHtml` in `api/src/delivery/email.ts` makes the HTML copy from that text and turns a link to our own pages into a button, with the plain link under it. What people typed is escaped. The attached PDF is made a second time with the password (PDF 1.6, AES-128). The stored one and the one on the page stay open, because those are behind a sign-in or the password already. Someone who has the file can try passwords on their own computer, which the page would stop, so the lock on the file is the weaker one.
+
+**The password on the client's link.** `share_password` is set on the first submit, so the approver sees the email as it will go out, and it survives a reopening. It is stored as it is, because staff read it out, and it sits in the same row as the text it protects. The client's browser sends it as a bearer token with every `/public` request, so there is no cookie and a reload asks again. Every try is counted (20 per link and address, 100 per link, in 15 minutes), also a right one. A link without a password is from before 1 January 2027 and opens without one.
+
+**The client's answer.** `POST /public/:token/approve` with a name sets `accepted_at` and `accepted_by`. `POST /public/:token/request-change` with a name and a request sets `client_asked_at`, `client_asked_by` and `client_request`. `POST /public/:token/reject` with a name and an optional reason sets the same three, and `client_rejected`. None of them is a status, because delivery may still be running or need a retry. All need a link with a password and are refused on an archived proposal. All send back the `edition` the client read, which is Koya's approval time, so a page left open cannot answer for a newer version. The owner gets an email, or the admins when the owner has been removed. A failed email is only logged. Anyone with the link and the password can answer, staff included.
+
+- **Approved** is final: it blocks reopening.
+- **A change asked for, or a rejection,** blocks any other answer to that version and sending it again. Nothing else lets a `sent` proposal be reopened. The request stays until Koya approves the next version, which clears it and lets the client answer again. Until then `proposal_by_token` returns no text, and the page says that an updated version is coming. The log keeps every request.
+- The client's email address is fixed once the proposal was sent, because that person has the link and the password.
+
+The web app works out the stage it shows (`stageOf` in `web/lib/types.ts`) from the status and these fields.
+
 **Telling approvers.** Submitting emails everyone who can approve the proposal, except its owner and whoever submitted it. The proposal is already waiting by then, so a failed email is only logged.
+
+**Notifications.** Worked out by `notices` in the schema from the activity log and the problems, so there is no second record that can disagree with them. Each person has one "seen until" time (`profiles.notices_seen_at`). Nobody is told about what they did themselves. The web app asks once a minute while it is in view.
+
+**Problems.** The error filter saves every unexpected error and every failed step of status 500 and up, with the reference the person saw. A delivery or a staff email that fails is saved too, unless Gmail is simply not set up. The route is saved as it is in the code (`/public/:token/pdf`), so the secret part of a link never gets in. Saving waits at most 3 seconds and never changes what the person sees. `POST /problems` adds a note to an error of one's own, or makes an entry without one.
+
+**Claude usage.** Each answer from Claude says how many tokens it took. `claude_uses` keeps that with the price at the time, also when the answer could not be used, because it is paid for. Failing to save it only goes in the server log.
+
+**Reports.** `report_proposals` and `report_claude` add up in the database for a period. A proposal belongs to the period of its first approval by Koya and counts once, as where it stands now, so the four answers add up.
 
 **Logging.** Each status change and its log entry are saved in one database transaction, so an approval or send cannot be recorded without its log line. Failures store the step, a readable message and any provider request ID.
 
 ## Data (`supabase/schema.sql`)
 
-- `profiles`: user id, name, email, role.
-- `proposals`: owner, the 11 fields from `assets/intake-form-fields.md`, `status`, `version`, `content` and `gaps` (jsonb), submission, approval and delivery fields, `share_token`, `pdf_path`, `last_error`, `archived_at`.
+- `profiles`: user id, name, email, role, `notices_seen_at`.
+- `proposals`: owner, the 11 fields from `assets/intake-form-fields.md`, `status`, `version`, `content` and `gaps` (jsonb), submission, approval and delivery fields, `share_token`, `pdf_path`, `last_error`, `archived_at`, `share_password`, `accepted_at`, `accepted_by`, `client_asked_at`, `client_asked_by`, `client_request`, `client_rejected`.
 - `materials`: proposal, name, type, pasted text or storage path.
 - `proposal_events`: append-only log with actor, action, step, outcome, detail, time.
+- `problems`: reference, step, message, route, person, proposal, a colleague's note, when and by whom it was solved.
+- `claude_uses`: person, proposal, kind of work, model, tokens, cost.
 
 The database itself also refuses an `approved`, `sending` or `sent` row that has no approver and approval time, so a bug in the app cannot skip approval.
 
@@ -101,11 +130,12 @@ api/src/  main.ts  app.module.ts  db.ts
           ai/         prompt, Claude call, money-figure check
           delivery/   pdf, storage, mailer, email template, send steps
           users/      list, create, change role
+          reports/    notifications, problems, reports, Claude usage
 api/test/ integration tests, fixtures, live Claude check
-web/app/  login · register (/) · proposals/new · proposals/[id] · team · p/[token]
+web/app/  login · register (/) · proposals/new · proposals/[id] · notifications · reports · usage · problems · team · p/[token]
 web/lib/  api client and session, types
 supabase/schema.sql
-docs/     design.md  testing-evidence.md  documentation.md
+docs/     design.md  testing-evidence.md  documentation.md  guide.md
 ```
 
 Implementation notes:
@@ -118,7 +148,7 @@ Implementation notes:
 - **Same client:** worked out from the proposals (email, or company name), with no separate client list to keep in step. It shows salespeople the owner and status of a colleague's proposal for the same client, but not its content.
 - **PDF:** `pdfkit` with a bundled font. Built-in PDF fonts cannot print ₦. A headless browser is too heavy for Vercel.
 - **Validation:** zod everywhere, since Claude's schema needs it anyway.
-- **Look:** Tailwind CSS and shadcn/ui, with the PDF's green and the bundled IBM Plex Sans. The components in `web/components/ui` are copied in and edited there; the colours, corners and shadows are in `web/app/globals.css`. Yellow is only for things that wait for a person. Staff can pick light, dark or the same as their computer (`web/lib/theme.ts`). The client's page is always light, like the PDF.
+- **Look:** Tailwind CSS and shadcn/ui, with the PDF's green and the bundled IBM Plex Sans. The components in `web/components/ui` are copied in and edited there; the colours, corners and shadows are in `web/app/globals.css`. The icon in the browser tab is `web/app/icon.svg`, a K on the same green, with `favicon.ico` for browsers that do not take an SVG. Yellow is only for things that wait for a person. The menu is a fixed column from 1280 px and slides in below that, and `lg` and `xl` are moved up by its width (`web/app/globals.css`). Staff can pick light, dark or the same as their computer (`web/lib/theme.ts`). The client's page is always light, like the PDF.
 
 ## Test cases
 
@@ -194,7 +224,7 @@ You record the Loom and answer the reflection questions yourself. I'll produce t
 
 ## Left out, and risks
 
-- **Left out:** Word uploads and exports, client accept/sign, CRM sync, editable email text, custom permissions per user, permanent delete, sending a sent proposal again to another address.
+- **Left out:** Word uploads and exports, client signatures, choosing or changing a link's password by hand, CRM sync, editable email text, custom permissions per user, permanent delete, sending a sent proposal again to another address, client comments per section, old and new version side by side, notifications outside the app, a chart over time, downloading reports, a budget for Claude, adding up deal values.
 - **Approval cannot be undone once the email leaves.** The confirmation step showing the recipient is the last check.
 - **Admin self-approval means one person can send a proposal alone.** The log shows when that happened.
 - **Demo logins can send real email** from your Gmail to any address. Share them only with graders and revoke the app password after grading.

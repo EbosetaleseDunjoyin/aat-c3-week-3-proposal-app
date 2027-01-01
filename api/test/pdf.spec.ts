@@ -38,4 +38,12 @@ describe('PDF (25)', () => {
     bodies.forEach((body, i) => expect(body.length, `page ${i + 1}`).toBeGreaterThan(20)); // no blank pages
     if (process.env.PDF_OUT) writeFileSync(process.env.PDF_OUT.replace('.pdf', '-long.pdf'), pdf);
   });
+  it('opens only with its password when it has one', async () => {
+    const pdf = new Uint8Array(await renderPdf({ ...base, password: 'R4Z5-WXTA' }));
+    expect(Buffer.from(pdf).toString('latin1')).not.toMatch(/Koya Talent|Proposal for/);
+    await expect(getDocumentProxy(pdf.slice())).rejects.toThrow(/password/i);
+    await expect(getDocumentProxy(pdf.slice(), { password: 'R4Z5-WXTB' })).rejects.toThrow(/password/i);
+    const { text } = await extractText(await getDocumentProxy(pdf.slice(), { password: 'R4Z5-WXTA' }));
+    expect(text.join(' ').replace(/\s+/g, ' ')).toContain('Café Ṣọlá');
+  });
 });

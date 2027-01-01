@@ -17,7 +17,7 @@ async function fits(page: Page) {
   expect(wide).toEqual([]);
 }
 
-/** The API allows 10 sign-ins per account in 15 minutes, so the tests share them out: only use ada where an admin is needed. */
+/** The API allows 10 sign-ins per account in 15 minutes, so the tests share them out: only use ada or abe where an admin is needed. */
 async function signIn(page: Page, who: string, password = 'preview') {
   await page.goto('/login');
   await page.getByLabel('Email').fill(`${who}@koya.example`);
@@ -36,6 +36,14 @@ async function choose(page: Page, label: string, option: string | RegExp) {
   await page.getByRole('option', { name: option }).click();
 }
 
+/** Opens a page from the menu, which is behind a button below a laptop. */
+async function goTo(page: Page, name: string) {
+  const button = page.getByRole('button', { name: 'Menu', exact: true });
+  if (await button.isVisible()) await button.click();
+  await page.getByRole('navigation', { name: 'Main' }).getByRole('link', { name, exact: name === 'Proposals' }).click();
+}
+const filters = (page: Page) => page.getByRole('button', { name: /^Filters/ }).click();
+
 /** Drags a real file from the computer over something and, unless told to stop there, lets go. */
 async function drag(file: string, to: Locator, letGo = true) {
   await to.scrollIntoViewIfNeeded();
@@ -45,7 +53,8 @@ async function drag(file: string, to: Locator, letGo = true) {
   for (const type of ['dragEnter', 'dragOver', ...(letGo ? ['drop'] : [])] as const) await browser.send('Input.dispatchDragEvent', { type: type as 'drop', ...at });
 }
 
-async function newProposal(page: Page, company: string, extra: Record<string, string> = {}) {
+/** Saves the call details, without having the proposal written unless asked. */
+async function newProposal(page: Page, company: string, extra: Record<string, string> = {}, save = 'Save without writing') {
   await page.getByRole('link', { name: 'New proposal' }).click();
   const fields: Record<string, string> = {
     'Client name': 'Amara Obi',
@@ -58,9 +67,13 @@ async function newProposal(page: Page, company: string, extra: Record<string, st
     ...extra,
   };
   for (const [label, value] of Object.entries(fields)) await page.getByLabel(label, { exact: label === 'Company' }).fill(value);
-  await page.getByRole('button', { name: 'Save and continue' }).click();
+  await page.getByRole('button', { name: save }).click();
   await expect(page.getByRole('heading', { name: company, level: 1 })).toBeVisible();
 }
+const edit = (page: Page) => page.getByRole('button', { name: 'Edit', exact: true });
+const saveEdit = (page: Page) => page.getByRole('button', { name: 'Save proposal' });
+/** What the staff read out to the client. */
+const passwordOf = async (page: Page) => (await page.getByText(/^[A-Z2-9]{4}-[A-Z2-9]{4}$/).textContent())!;
 
 test('from call notes to a delivered proposal', async ({ browser }) => {
   const sam = await as(browser, 'sam');
@@ -74,7 +87,7 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await expect(sam.getByText('Pasted notes').first()).toBeVisible();
   await sam.getByRole('button', { name: 'Remove Pasted notes' }).click();
   await expect(sam.getByRole('button', { name: 'Remove Pasted notes' })).toHaveCount(0);
-  await sam.getByRole('button', { name: 'Write the proposal' }).click();
+  await sam.getByRole('button', { name: 'Write the proposal', exact: true }).click();
   await expect(sam.getByText('[To be confirmed: pricing]')).toBeVisible();
   await expect(sam.getByText('What price or price range should this proposal quote?')).toBeVisible();
   await expect(sam.getByRole('button', { name: 'Submit for approval' })).toBeDisabled();
@@ -87,23 +100,31 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await next.getByRole('button', { name: 'Timeline still has something to be confirmed.' }).click();
   await expect(sam.getByLabel('Timeline text')).toBeFocused();
   await expect(sam.getByRole('heading', { name: 'Timeline' })).toBeInViewport();
-  expect((await sam.getByRole('heading', { name: 'Timeline' }).boundingBox())!.y).toBeGreaterThan(64); // not under the top bar
   await expect(next.getByRole('button', { name: 'Pricing still has something to be confirmed.' })).toBeInViewport();
   await shot(sam, '21-next-step');
 
   // Fill the gaps, one by hand and one with a suggestion that is only saved when accepted (PRD 4)
   await sam.getByLabel('Timeline text').fill('We expect this to take 8 weeks.');
-  await sam.getByRole('button', { name: 'Save section' }).click();
-  await expect(sam.getByRole('button', { name: 'Edit Timeline' })).toBeVisible(); // saved, not only typed
-  await expect(sam.getByText('We expect this to take 8 weeks.')).toBeVisible();
-  await sam.getByRole('button', { name: 'Edit Pricing' }).click();
+  await next.getByRole('button', { name: 'Pricing still has something to be confirmed.' }).click(); // the same edit, further down
+  await expect(sam.getByLabel('Pricing text')).toBeFocused();
+  await expect(sam.getByLabel('Timeline text')).toHaveValue('We expect this to take 8 weeks.');
+  await sam.getByLabel('Pricing text').fill(' ');
+  await expect(saveEdit(sam)).toBeDisabled();
+  await expect(sam.getByText('A section is empty.')).toBeVisible();
   await sam.getByLabel('Pricing text').fill('The estimated cost is ₦4,500,000.');
-  await sam.getByRole('button', { name: 'Save section' }).click();
+  await expect(saveEdit(sam)).toBeInViewport({ ratio: 1 }); // wherever they are in the text
+  await expect(sam.getByRole('button', { name: /^Rewrite/ })).toHaveCount(0);
+  await shot(sam, '30-one-edit');
+  await saveEdit(sam).click();
+  await expect(edit(sam)).toBeEnabled(); // saved, not only typed
+  await expect(sam.getByText('We expect this to take 8 weeks.')).toBeVisible();
+  await expect(sam.getByText('Timeline, Pricing', { exact: true })).toBeVisible(); // one line in the activity
   await expect(sam.getByText(/Check ₦4,500,000/)).toBeVisible();
   await sam.getByRole('button', { name: 'Rewrite Next steps' }).click();
   await sam.getByLabel('What should change?').fill('mention a kickoff call');
   await sam.getByRole('button', { name: 'Suggest a new version' }).click();
   await expect(sam.getByText('Suggested version, not saved yet')).toBeVisible();
+  await expect(edit(sam)).toBeDisabled(); // one thing at a time
   await next.getByRole('button', { name: 'Next steps' }).click(); // goes to the suggestion, and does not accept it
   await sam.waitForTimeout(300);
   await shot(sam, '3-suggestion');
@@ -115,7 +136,13 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await sam.getByRole('button', { name: 'Submit for approval' }).click();
   await expect(sam.getByText('Waiting for an approver.')).toBeVisible();
   await expect(sam.getByRole('button', { name: 'Approve and send' })).toHaveCount(0);
-  await expect(sam.getByRole('button', { name: 'Edit Pricing' })).toHaveCount(0);
+  await expect(edit(sam)).toHaveCount(0);
+  const password = await passwordOf(sam); // already, so it can reach the client before the email does
+  await sam.context().grantPermissions(['clipboard-read', 'clipboard-write']);
+  await sam.getByRole('button', { name: 'Copy' }).click();
+  await expect(sam.getByRole('button', { name: 'Copied' })).toBeVisible();
+  expect(await sam.evaluate(() => navigator.clipboard.readText())).toBe(password);
+  await shot(sam, '31-password');
 
   // The approver sends it back, then approves (PRD 5, 6)
   const ava = await as(browser, 'ava');
@@ -136,6 +163,9 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await expect(ava.getByRole('dialog').getByText('amara@lumen.example')).toBeInViewport({ ratio: 1 });
   await expect(ava.getByRole('dialog').getByRole('button', { name: 'Approve and send' })).toBeInViewport({ ratio: 1 });
   await expect(ava.getByRole('dialog').getByText('sam@koya.example')).toBeVisible(); // who gets the client's reply
+  await expect(ava.getByLabel('Email text')).toContainText('It opens with a password, which Sam will send you separately.');
+  await expect(ava.getByLabel('Email text')).not.toContainText(password);
+  await expect(ava.getByRole('dialog').getByText('Lumen Health proposal.pdf, locked with the client’s password')).toBeVisible();
   await shot(ava, '4-approve');
   await ava.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();
   await expect(ava.getByText(/Sent to amara@lumen.example/)).toBeVisible();
@@ -145,6 +175,14 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   const link = await ava.getByRole('link', { name: 'See what the client sees' }).getAttribute('href');
   const client = await (await browser.newContext()).newPage();
   await client.goto(link!);
+  await expect(client.getByLabel('Password')).toBeVisible();
+  expect(await client.content()).not.toMatch(/Lumen|Amara|4,500,000/); // nothing about the proposal, not even in the page's source
+  await shot(client, '32-client-password');
+  await client.getByLabel('Password').fill('wrong one');
+  await client.getByRole('button', { name: 'Open the proposal' }).click();
+  await expect(client.getByRole('alert').filter({ hasText: 'That password is not right.' })).toBeVisible();
+  await client.getByLabel('Password').fill(password.toLowerCase().replace('-', ' – ')); // as a phone might type it
+  await client.getByLabel('Password').press('Enter');
   await expect(client.getByRole('heading', { name: 'Proposal for Lumen Health' })).toBeVisible();
   await expect(client.getByText('₦4,500,000')).toBeVisible();
   await expect(client.getByText(/Edit|Rewrite|Activity/)).toHaveCount(0);
@@ -152,41 +190,331 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await client.setViewportSize({ width: 360, height: 740 });
   await fits(client);
   await shot(client, '6-client-phone');
-  const pdf = await client.request.get((await client.getByRole('link', { name: 'Open as PDF' }).getAttribute('href'))!);
-  expect((await pdf.body()).subarray(0, 5).toString()).toBe('%PDF-');
+  const [pdf] = await Promise.all([client.waitForEvent('download'), client.getByRole('button', { name: 'Download as PDF' }).click()]);
+  expect(pdf.suggestedFilename()).toBe('Lumen Health proposal.pdf');
+  expect(readFileSync(await pdf.path()).subarray(0, 5).toString()).toBe('%PDF-');
+
+  // The client says yes, once, and the staff see it
+  await client.getByLabel('Your name').fill('Amara Obi');
+  await client.getByLabel('Your name').press('Enter'); // not by accident
+  await client.getByRole('button', { name: 'Approve this proposal' }).click();
+  await expect(client.getByText(/^Approved by Amara Obi on/)).toBeVisible();
+  await expect(client.getByRole('button', { name: /Approve this proposal|Ask for a change/ })).toHaveCount(0);
+  await fits(client);
+  await shot(client, '33-client-approved-phone');
+  await client.reload(); // asked again, and it is remembered
+  await client.getByLabel('Password').fill(password);
+  await client.getByLabel('Password').press('Enter');
+  await expect(client.getByText(/^Approved by Amara Obi on/)).toBeVisible();
   expect((await client.goto('/p/not-a-real-link'))!.status()).toBe(404);
 
   // Closed, it opens for nobody, until it is opened again. That is for the owner, not the approver
   await expect(ava.getByRole('button', { name: 'Close the client’s link' })).toHaveCount(0);
   await sam.reload();
   await expect(sam.getByText('Approvers told by email')).toHaveCount(2); // each time it was submitted
+  await expect(sam.getByText(/^Approved by the client: Amara Obi, on/)).toBeVisible();
+  await expect(sam.getByText('Salesperson told by email')).toBeVisible();
+  await shot(sam, '34-approved-by-client');
   await sam.getByRole('button', { name: 'Close the client’s link' }).click();
   await expect(sam.getByText('The client’s link is closed, so nobody can open it.')).toBeVisible();
   await expect(sam.getByRole('link', { name: 'See what the client sees' })).toHaveCount(0);
+  await expect(sam.getByText(password)).toHaveCount(0);
   await shot(sam, '27-link-closed');
   expect((await client.goto(link!))!.status()).toBe(404);
   await sam.getByRole('button', { name: 'Open the client’s link again' }).click();
   await expect(sam.getByRole('link', { name: 'See what the client sees' })).toBeVisible();
   expect((await client.goto(link!))!.status()).toBe(200);
+  await sam.getByRole('link', { name: 'Back to proposals' }).click();
+  await expect(sam.getByRole('row', { name: /Lumen Health/ }).getByText('Approved by the client')).toBeVisible();
 });
+
+test('the client asks for a change, and can approve only after the updated version is sent', async ({ browser }) => {
+  const abe = await as(browser, 'abe'); // does the work of all three here, which an admin may
+  await newProposal(abe, 'Marula Studios', { Timeline: '6 weeks', Pricing: '$8,000' }, 'Save and write the proposal');
+  const deliver = async () => {
+    await abe.getByRole('button', { name: 'Submit for approval' }).click();
+    await abe.getByRole('button', { name: 'Approve and send' }).click();
+    await abe.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();
+    await expect(abe.getByText(/^Sent to amara@marula.example/)).toBeVisible();
+  };
+  await deliver();
+  const url = (await abe.getByRole('link', { name: 'See what the client sees' }).getAttribute('href'))!;
+  const password = await passwordOf(abe);
+  const visit = async () => {
+    const page = await (await browser.newContext({ viewport: { width: 360, height: 740 } })).newPage();
+    await page.goto(url);
+    await page.getByLabel('Password').fill(password);
+    await page.getByLabel('Password').press('Enter');
+    return page;
+  };
+  const [client, stale] = [await visit(), await visit()];
+  const approve = (page: Page) => page.getByRole('button', { name: 'Approve this proposal' });
+
+  await client.getByLabel('Your name').fill('Amara Obi');
+  await client.getByRole('button', { name: 'Ask for a change' }).click();
+  await expect(client.getByLabel('What should change?')).toBeFocused();
+  await expect(approve(client)).toHaveCount(0);
+  await client.getByLabel('What should change?').fill('Start in March.\nAnd split the price in two.');
+  await fits(client);
+  await shot(client, '35-client-asks-phone');
+  await client.getByRole('button', { name: 'Send the request' }).click();
+  await expect(client.getByText(/^You asked for a change on/)).toBeVisible();
+  await expect(client.getByText('We expect this to take 6 weeks.')).toBeVisible(); // what it is about
+  await expect(client.getByRole('button', { name: /Approve this proposal|Ask for a change/ })).toHaveCount(0);
+  await shot(client, '36-client-asked-phone');
+  await stale.getByLabel('Your name').fill('Amara Obi');
+  await approve(stale).click();
+  await expect(stale.getByText('You asked for a change, so this version can no longer be approved.')).toBeVisible();
+
+  // The team finds it in the list, and sees what to do
+  await abe.getByRole('link', { name: 'Back to proposals' }).click();
+  await abe.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /Client wants changes/ }).click();
+  await shot(abe, '37-client-wants-changes');
+  await abe.getByRole('link', { name: 'Marula Studios' }).click();
+  await expect(abe.getByRole('blockquote')).toContainText('And split the price in two.');
+  await expect(abe.getByText('Change requested by the client')).toBeVisible();
+  await shot(abe, '38-revise');
+  await abe.getByRole('button', { name: 'Revise the proposal' }).click();
+  await edit(abe).click();
+  await abe.getByLabel('Timeline text').fill('We start in March and finish in 6 weeks.');
+  await saveEdit(abe).click();
+  await expect(edit(abe)).toBeEnabled();
+  await expect(abe.getByRole('blockquote')).toContainText('And split the price in two.'); // still there to work from
+  await shot(abe, '39-revising');
+
+  // Meanwhile the client sees neither version
+  await client.reload();
+  await client.getByLabel('Password').fill(password);
+  await client.getByLabel('Password').press('Enter');
+  await expect(client.getByRole('heading', { name: 'An updated version is on its way' })).toBeVisible();
+  await expect(client.getByText(/6 weeks/)).toHaveCount(0);
+  await fits(client);
+  await shot(client, '40-client-waits-phone');
+
+  await deliver();
+  await expect(abe.getByRole('blockquote')).toHaveCount(0);
+  await approve(stale).click(); // a tab from before must not approve what it does not show
+  await expect(stale.getByText('This proposal was updated after you opened it.')).toBeVisible();
+  const again = await visit();
+  await expect(again.getByText('We start in March and finish in 6 weeks.')).toBeVisible();
+  await again.getByLabel('Your name').fill('Amara Obi');
+  await approve(again).click();
+  await expect(again.getByText(/^Approved by Amara Obi on/)).toBeVisible();
+  await abe.getByRole('link', { name: 'Back to proposals' }).click();
+  await abe.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /Approved by the client/ }).click();
+  await expect(abe.getByRole('link', { name: 'Marula Studios' })).toBeVisible();
+  for (const width of [1024, 390]) {
+    await abe.setViewportSize({ width, height: 800 });
+    await fits(abe);
+    await shot(abe, `41-list-${width}`);
+  }
+});
+
+test('the client rejects with a reason, and a new offer goes round again', async ({ browser }) => {
+  const abe = await as(browser, 'abe');
+  await newProposal(abe, 'Baobab Labs', { Timeline: '6 weeks', Pricing: '$8,000' }, 'Save and write the proposal');
+  const deliver = async () => {
+    await abe.getByRole('button', { name: 'Submit for approval' }).click();
+    await abe.getByRole('button', { name: 'Approve and send' }).click();
+    await abe.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();
+    await expect(abe.getByText(/^Sent to amara@baobab.example/)).toBeVisible();
+  };
+  await deliver();
+  const url = (await abe.getByRole('link', { name: 'See what the client sees' }).getAttribute('href'))!;
+  const password = await passwordOf(abe);
+  const client = await (await browser.newContext({ viewport: { width: 360, height: 740 } })).newPage();
+  const open = async () => {
+    await client.goto(url);
+    await client.getByLabel('Password').fill(password);
+    await client.getByLabel('Password').press('Enter');
+  };
+  await open();
+  await client.getByLabel('Your name').fill('Amara Obi');
+  await client.getByRole('button', { name: 'Reject' }).click(); // asks once more, because it is their only answer to this version
+  await expect(client.getByLabel('Why not? (optional)')).toBeFocused();
+  await expect(client.getByRole('button', { name: 'Reject this proposal' })).toBeEnabled();
+  await client.getByLabel('Why not? (optional)').fill('Over our budget.');
+  await fits(client);
+  await shot(client, '42-client-rejects-phone');
+  await client.getByRole('button', { name: 'Reject this proposal' }).click();
+  await expect(client.getByText(/^You rejected this proposal on/)).toBeVisible();
+  await expect(client.getByRole('button', { name: /Approve this proposal|Ask for a change|Reject/ })).toHaveCount(0);
+  await shot(client, '43-client-rejected-phone');
+
+  await abe.getByRole('link', { name: 'Back to proposals' }).click();
+  await abe.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /Rejected by the client/ }).click();
+  await abe.getByRole('link', { name: 'Baobab Labs' }).click();
+  await expect(abe.getByRole('blockquote')).toContainText('Amara Obi rejected this');
+  await expect(abe.getByRole('blockquote')).toContainText('Over our budget.');
+  await shot(abe, '44-rejected');
+  await abe.getByRole('button', { name: 'Revise the proposal' }).click();
+  await edit(abe).click();
+  await abe.getByLabel('Pricing text').fill('The estimated cost is $6,000.');
+  await saveEdit(abe).click();
+  await expect(edit(abe)).toBeEnabled();
+  await open();
+  await expect(client.getByRole('heading', { name: 'An updated version is on its way' })).toBeVisible();
+  await deliver();
+  await open();
+  await expect(client.getByText('The estimated cost is $6,000.')).toBeVisible();
+  await client.getByLabel('Your name').fill('Amara Obi');
+  await client.getByRole('button', { name: 'Approve this proposal' }).click();
+  await expect(client.getByText(/^Approved by Amara Obi on/)).toBeVisible();
+});
+
+test('staff are told in the app, and admins see problems, reports and what Claude costs', async ({ browser }) => {
+  const abe = await as(browser, 'abe');
+  await newProposal(abe, 'Palm Grove', { 'Client email': 'fail@palm.example', Timeline: '6 weeks', Pricing: '$8,000' }, 'Save and write the proposal');
+  await abe.getByRole('button', { name: 'Submit for approval' }).click();
+  await expect(abe.getByRole('button', { name: 'Approve and send' })).toBeVisible();
+
+  // The approver sees that something came in, and where
+  const ava = await as(browser, 'ava');
+  for (const name of ['Reports', 'Claude usage', 'Problems', 'Team']) await expect(ava.getByRole('link', { name })).toHaveCount(0);
+  await expect(ava.getByRole('link', { name: /^Notifications \d+ new/ })).toBeVisible();
+  await goTo(ava, 'Notifications');
+  const waiting = ava.getByRole('link', { name: /Palm Grove is waiting for your approval/ });
+  await expect(waiting).toContainText('New');
+  await expect(ava.getByRole('link', { name: 'Notifications', exact: true })).toBeVisible(); // seen, so nothing to count
+  await shot(ava, '45-notifications');
+  await waiting.click();
+  await ava.getByRole('button', { name: 'Approve and send' }).click();
+  await ava.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();
+  await expect(ava.getByText('The email did not reach Amara Obi')).toBeVisible();
+
+  // Something else breaks, and Ava says what happened
+  await ava.route('**/pdf', (route) => route.fulfill({
+    status: 500, headers: { 'Access-Control-Allow-Origin': '*' }, json: { message: 'Something went wrong on the server. Reference: 1a2b3c4d', reference: '1a2b3c4d' },
+  }));
+  await ava.getByRole('button', { name: 'Download PDF' }).click();
+  await ava.getByRole('button', { name: 'Report this' }).click();
+  await expect(ava.getByRole('dialog')).toContainText('error 1a2b3c4d');
+  await ava.getByLabel('What were you doing, and what happened?').fill('I wanted the PDF for a call.');
+  await shot(ava, '46-report');
+  await ava.getByRole('button', { name: 'Send the report' }).click();
+  await expect(ava.getByText('The admins can see your report now.')).toBeVisible();
+  await ava.getByRole('dialog').getByRole('button', { name: 'Close' }).first().click();
+  await expect(ava.getByRole('dialog')).toHaveCount(0);
+
+  await abe.goto('/notifications');
+  await expect(abe.getByRole('link', { name: /Palm Grove could not be sent to the client/ })).toBeVisible();
+  await abe.getByRole('link', { name: /Ava reported a problem/ }).click();
+  const problem = (text: string) => abe.getByRole('listitem').filter({ hasText: text });
+  await expect(problem('I wanted the PDF for a call.')).toContainText('Reported by Ava');
+  await abe.getByLabel('Search').fill('palm grove');
+  const failed = problem('An email to a client could not be sent');
+  await expect(failed).toContainText('Invalid login: 535');
+  await shot(abe, '47-problems');
+  await failed.getByRole('button', { name: 'Mark as solved' }).click();
+  await expect(failed).toHaveCount(0);
+  await abe.getByRole('group', { name: 'Show' }).getByRole('button', { name: /^Solved/ }).click();
+  await expect(failed).toContainText('Solved by Abe');
+  await failed.getByRole('button', { name: 'Open it again' }).click();
+  await expect(failed).toHaveCount(0);
+
+  await goTo(abe, 'Reports');
+  await expect(abe.getByRole('row', { name: /^Abe/ })).toBeVisible();
+  await expect(abe.getByRole('region', { name: 'What clients said' })).toContainText('No answer yet');
+  await choose(abe, 'Period', 'Last month'); // before anything was made
+  await expect(abe.getByText('No proposals in this period.')).toBeVisible();
+  await choose(abe, 'Period', 'All time');
+  await expect(abe.getByRole('row', { name: /^Abe/ })).toBeVisible();
+  await goTo(abe, 'Claude usage');
+  await expect(abe.getByRole('region', { name: 'By kind of work' })).toContainText('Writing a proposal');
+  await expect(abe.getByRole('region', { name: 'By person' })).toContainText(/Abe\$0\.\d{3}, \d+ uses?/);
+  await expect(abe.getByRole('link', { name: 'Claude billing page' })).toHaveAttribute('href', 'https://platform.claude.com/spending/billing');
+
+  for (const width of [360, 390, 768, 1024, 1280]) {
+    await abe.setViewportSize({ width, height: 800 });
+    for (const [path, ready] of [['notifications', 'Palm Grove'], ['problems', 'Reported by Ava'], ['reports', 'By person'], ['usage', 'By person']]) {
+      await abe.goto(`/${path}`);
+      await expect(abe.getByText(ready).first()).toBeVisible();
+      await fits(abe);
+      if (width !== 390) await shot(abe, `48-${path}-${width}`);
+    }
+  }
+
+  // Not in the menu, and not by typing the address either
+  await ava.goto('/reports');
+  await expect(ava.getByRole('alert').filter({ hasText: 'Your role (approver) cannot do this.' })).toBeVisible();
+  await expect(ava.getByText('New proposals')).toHaveCount(0);
+});
+
+test('saving the call details has the proposal written, once, and asks before replacing one', async ({ browser }) => {
+  const sam = await as(browser, 'sam');
+  let written = 0;
+  sam.on('request', (r) => void (r.url().endsWith('/generate') && r.method() === 'POST' && written++));
+  await newProposal(sam, 'Juniper Foods', { Timeline: '6 weeks', Pricing: '$8,000' }, 'Save and write the proposal');
+  await expect(sam.getByText('Claude is writing the proposal.')).toBeVisible();
+  await expect(sam.getByText('We expect this to take 6 weeks.')).toBeVisible();
+  expect(sam.url()).not.toContain('#');
+  await sam.reload();
+  await expect(sam.getByText('We expect this to take 6 weeks.')).toBeVisible();
+  expect(written).toBe(1);
+
+  // Typed by hand, so it is not replaced without asking
+  await edit(sam).click();
+  await expect(sam.getByLabel('Introduction text')).toBeFocused();
+  await sam.getByLabel('Introduction text').fill('In my own words.');
+  await saveEdit(sam).click();
+  await expect(edit(sam)).toBeEnabled();
+  const details = async (timeline: string, yes: boolean) => {
+    await sam.getByRole('button', { name: 'Call details' }).click();
+    await sam.locator('[name=proposed_timeline]').fill(timeline); // the section of that name is on the page too, hidden
+    const asked = sam.waitForEvent('dialog').then(async (d) => { const said = d.message(); await (yes ? d.accept() : d.dismiss()); return said; });
+    await sam.getByRole('button', { name: 'Save details' }).click();
+    expect(await asked).toContain('This replaces every section, including your edits.');
+  };
+  await details('7 weeks', false);
+  await expect(sam.locator('[name=proposed_timeline]')).toHaveValue('7 weeks'); // saved all the same
+  await sam.getByRole('button', { name: 'Back to the proposal' }).click();
+  await expect(sam.getByText('In my own words.')).toBeVisible();
+  expect(written).toBe(1);
+  await details('9 weeks', true);
+  await expect(sam.getByText('We expect this to take 9 weeks.')).toBeVisible();
+  await expect(sam.getByText('In my own words.')).toHaveCount(0);
+  expect(written).toBe(2);
+
+  // Leaving an edit with something typed asks first
+  await edit(sam).click();
+  await sam.getByLabel('Introduction text').fill('Not sure about this.');
+  sam.once('dialog', (d) => d.dismiss());
+  await sam.getByRole('button', { name: 'Cancel' }).click();
+  await expect(sam.getByLabel('Introduction text')).toHaveValue('Not sure about this.');
+  sam.once('dialog', (d) => d.accept());
+  await sam.getByRole('button', { name: 'Cancel' }).click();
+  await expect(sam.getByText('Not sure about this.')).toHaveCount(0);
+
+  // With nothing to write from, it is saved and says what is missing
+  await newProposalWithNothing(sam);
+  await expect(sam.getByText('Add the client’s needs, scope or some supporting material first.')).toBeVisible();
+  await expect(sam.getByRole('button', { name: 'Write the proposal', exact: true })).toBeEnabled();
+});
+async function newProposalWithNothing(page: Page) {
+  await page.getByRole('link', { name: 'Back to proposals' }).click();
+  await newProposal(page, 'Empty Notes', { 'What the client needs': '', 'Project scope': '' }, 'Save and write the proposal');
+}
 
 test('an admin approves their own, and a failed email is clear and recoverable', async ({ browser }) => {
   const ada = await as(browser, 'ada');
   await newProposal(ada, 'Brightside Schools', { 'Client email': 'fail@brightside.example', Timeline: '6 weeks', Pricing: '$8,000' });
-  await ada.getByRole('button', { name: 'Write the proposal' }).click();
+  await ada.getByRole('button', { name: 'Write the proposal', exact: true }).click();
   await ada.getByRole('button', { name: 'Submit for approval' }).click();
   await ada.getByRole('button', { name: 'Approve and send' }).click();
   await ada.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();
+  await expect(ada.getByText('The email did not reach Amara Obi')).toBeVisible();
   await expect(ada.getByText(/It stopped while sending the email: Invalid login: 535/)).toBeVisible();
   await expect(ada.getByText('Self-approved by an admin')).toBeVisible();
   const [client] = await Promise.all([ada.waitForEvent('popup'), ada.getByRole('link', { name: 'See what the client sees' }).click()]); // approved, so it can be sent by hand
+  await client.getByLabel('Password').fill(await passwordOf(ada));
+  await client.getByLabel('Password').press('Enter');
   await expect(client.getByRole('heading', { name: 'Proposal for Brightside Schools' })).toBeVisible();
   await shot(ada, '7-failed');
   await ada.setViewportSize({ width: 390, height: 800 });
   await fits(ada);
   await shot(ada, '9-phone');
-  await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
-  await expect(ada.getByText('Delivery problem')).toBeVisible();
+  await goTo(ada, 'Proposals');
+  await expect(ada.locator('tbody tr').filter({ hasText: 'Brightside Schools' })).toContainText('Not delivered');
   await ada.getByRole('button', { name: 'Actions for Brightside Schools' }).click();
   await expect(ada.getByRole('menuitem')).toHaveText(['View', 'Download PDF', 'Archive']); // approved, so not to be edited
   await ada.keyboard.press('Escape');
@@ -202,6 +530,7 @@ test('an admin approves their own, and a failed email is clear and recoverable',
   await expect(client.getByText('This proposal is not available')).toBeVisible();
   await ada.getByRole('button', { name: 'Call details' }).click();
   await ada.getByLabel('Client email').fill('head@brightside.example');
+  ada.once('dialog', (d) => d.dismiss()); // the text does not need writing again for an address
   await ada.getByRole('button', { name: 'Save details' }).click();
   await expect(ada.getByLabel('Client email')).toHaveValue('head@brightside.example');
   await ada.getByRole('button', { name: 'Submit for approval' }).click();
@@ -213,7 +542,7 @@ test('an admin approves their own, and a failed email is clear and recoverable',
 test('text that is not saved is never lost or left out of a submission', async ({ browser }) => {
   const sam = await as(browser, 'sam');
   await newProposal(sam, 'Northwind Clinics', { Timeline: '6 weeks', Pricing: '$8,000' });
-  await sam.getByRole('button', { name: 'Write the proposal' }).click();
+  await sam.getByRole('button', { name: 'Write the proposal', exact: true }).click();
   const submit = sam.getByRole('button', { name: 'Submit for approval' });
   await expect(submit).toBeEnabled();
 
@@ -232,21 +561,21 @@ test('text that is not saved is never lost or left out of a submission', async (
   await sam.reload();
 
   // Typed section text survives a look at the call details
-  await sam.getByRole('button', { name: 'Edit Introduction' }).click();
+  await edit(sam).click();
   await sam.getByLabel('Introduction text').fill('Typed but not saved.');
   await expect(submit).toBeDisabled();
-  await expect(sam.getByText('Save or close Introduction first')).toBeVisible();
+  await expect(sam.getByText('Save or close Proposal text first')).toBeVisible();
   await expect(sam.getByRole('button', { name: 'Write it again' })).toBeDisabled();
   await sam.getByRole('button', { name: 'Call details' }).click();
   await expect(sam.getByLabel('Introduction text')).toBeHidden();
   await sam.getByRole('button', { name: 'Back to the proposal' }).click();
   await expect(sam.getByLabel('Introduction text')).toHaveValue('Typed but not saved.');
   await sam.getByRole('button', { name: 'Call details' }).click();
-  await sam.getByRole('button', { name: 'Introduction', exact: true }).click(); // from the next step, straight back to what is not saved
+  await sam.getByRole('button', { name: 'Proposal text', exact: true }).click(); // from the next step, straight back to what is not saved
   await expect(sam.getByLabel('Introduction text')).toBeFocused();
   await expect(sam.getByLabel('Introduction text')).toHaveValue('Typed but not saved.');
   await shot(sam, '12-unsaved');
-  await sam.getByRole('button', { name: 'Save section' }).click();
+  await saveEdit(sam).click();
   await expect(submit).toBeEnabled();
 
   // A corrected address has to be saved before the proposal can go for approval
@@ -256,6 +585,7 @@ test('text that is not saved is never lost or left out of a submission', async (
   await expect(sam.getByText('Save or close Call details first')).toBeVisible();
   await sam.getByRole('region', { name: 'Next step', exact: true }).getByRole('button', { name: 'Call details' }).click(); // already there, so nothing typed is lost
   await expect(sam.getByLabel('Client email')).toHaveValue('new@northwind.example');
+  sam.once('dialog', (d) => d.dismiss());
   await sam.getByRole('button', { name: 'Save details' }).click();
   await submit.click();
   await expect(sam.getByText(/It goes to new@northwind.example/)).toBeVisible();
@@ -264,39 +594,36 @@ test('text that is not saved is never lost or left out of a submission', async (
 test('saving twice in a row is not taken for someone else, but someone else still is', async ({ browser }) => {
   const sam = await as(browser, 'sam');
   await newProposal(sam, 'Quickstep Clinics', { Timeline: '6 weeks', Pricing: '$8,000' });
-  await sam.getByRole('button', { name: 'Write the proposal' }).click();
+  await sam.getByRole('button', { name: 'Write the proposal', exact: true }).click();
   const part = (name: string) => sam.getByRole('region', { name, exact: true });
-  const type = async (name: string, text: string) => {
-    await sam.getByRole('button', { name: `Edit ${name}` }).click();
-    await sam.getByLabel(`${name} text`).fill(text);
-  };
   const conflict = sam.getByText(/Someone changed this proposal/);
-  await sam.route('**/sections/timeline', async (route) => { // a slow connection
+  await sam.route('**/sections', async (route) => { // a slow connection
     await new Promise((r) => setTimeout(r, 700));
     await route.continue();
   });
 
-  await type('Timeline', 'We expect 7 weeks.');
-  await type('Pricing', 'The price is $8,000, paid at launch.');
-  await part('Timeline').getByRole('button', { name: 'Save section' }).click();
-  await part('Pricing').getByRole('button', { name: 'Save section' }).click();
-  for (const name of ['Timeline', 'Pricing']) await expect(sam.getByRole('button', { name: `Edit ${name}` })).toBeVisible();
+  for (const name of ['Timeline', 'Pricing']) {
+    await sam.getByRole('button', { name: `Rewrite ${name} with Claude` }).click();
+    await part(name).getByRole('button', { name: 'Suggest a new version' }).click();
+  }
+  for (const name of ['Timeline', 'Pricing']) await part(name).getByRole('button', { name: 'Use this version' }).click();
+  for (const name of ['Timeline', 'Pricing']) await expect(sam.getByRole('button', { name: `Rewrite ${name} with Claude` })).toBeVisible();
   await expect(conflict).toHaveCount(0);
   await sam.reload();
-  await expect(sam.getByText('We expect 7 weeks.')).toBeVisible();
-  await expect(sam.getByText('The price is $8,000, paid at launch.')).toBeVisible();
+  for (const name of ['Timeline', 'Pricing']) await expect(part(name).getByText('Revised version.')).toBeVisible();
 
   const ada = await as(browser, 'ada');
   await ada.goto(sam.url());
-  await ada.getByRole('button', { name: 'Edit Introduction' }).click();
+  await edit(ada).click();
   await ada.getByLabel('Introduction text').fill('Changed by Ada.');
-  await ada.getByRole('button', { name: 'Save section' }).click();
-  await expect(ada.getByRole('button', { name: 'Edit Introduction' })).toBeVisible();
-  await type('Timeline', 'We expect 8 weeks.');
-  await type('Pricing', 'The price is $9,000.');
-  await part('Timeline').getByRole('button', { name: 'Save section' }).click();
-  await part('Pricing').getByRole('button', { name: 'Save section' }).click();
-  await expect(conflict).toHaveCount(2);
+  await saveEdit(ada).click();
+  await expect(edit(ada)).toBeEnabled();
+  await edit(sam).click();
+  await sam.getByLabel('Timeline text').fill('We expect 8 weeks.');
+  await sam.getByLabel('Pricing text').fill('The price is $9,000.');
+  await saveEdit(sam).click();
+  await expect(conflict).toHaveCount(1);
+  await expect(sam.getByLabel('Timeline text')).toHaveValue('We expect 8 weeks.');
   await expect(sam.getByLabel('Pricing text')).toHaveValue('The price is $9,000.');
 });
 
@@ -304,9 +631,8 @@ test('roles: only admins see Team, and a wrong password is explained', async ({ 
   const sue = await as(browser, 'sue');
   await expect(sue.getByRole('link', { name: 'Team' })).toHaveCount(0);
   const ada = await as(browser, 'ada');
-  await ada.getByRole('link', { name: 'Team' }).click();
+  await goTo(ada, 'Team');
   await expect(ada.getByRole('cell', { name: 'ava@koya.example' })).toBeVisible();
-  await expect(ada.getByRole('link', { name: 'Claude billing page' })).toHaveAttribute('href', 'https://platform.claude.com/spending/billing');
   await shot(ada, '8-team');
 
   // Someone who leaves loses access at once
@@ -378,7 +704,7 @@ test('the same proposal is not added twice, by hand or by a lost answer, and a s
   await sam.getByLabel('Client email').fill('Kemi@harbour.example');
   await sam.getByLabel('Date of call').fill('2026-12-20');
   await sam.getByLabel('Project scope').fill('A stock app.');
-  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   await expect(sam.getByText('There is already a proposal for this client and call date: Harbour Foods, by Ada. It is a draft.')).toBeVisible();
   await expect(sam.getByRole('link', { name: /Open/ })).toHaveCount(0);
   await expect(sam.getByLabel('Project scope')).toHaveValue('A stock app.'); // nothing typed is lost
@@ -393,21 +719,21 @@ test('the same proposal is not added twice, by hand or by a lost answer, and a s
     await route.fetch();
     await route.abort();
   });
-  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   await expect(sam.getByText('The server could not be reached')).toBeVisible();
-  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   await expect(sam.getByRole('heading', { name: 'Harbour Group', level: 1 })).toBeVisible();
 
   await expect(sam.getByRole('note')).toContainText('Harbour Foods, by Ada');
   await expect(sam.getByRole('note').getByRole('link')).toHaveCount(0);
   await shot(sam, '13-same-client');
-  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await goTo(sam, 'Proposals');
   await expect(sam.getByRole('link', { name: 'Harbour Group' })).toHaveCount(1);
 
   // Sam's own can be opened to compare. A second one for the same call is still possible, when it is meant
   await sam.getByRole('link', { name: 'New proposal' }).click();
   for (const [label, value] of [['Client name', 'Kemi Ade'], ['Company', 'Harbour Group'], ['Client email', 'kemi@harbour.example'], ['Date of call', '2026-12-21']]) await sam.getByLabel(label, { exact: true }).fill(value);
-  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   await expect(sam.getByRole('button', { name: 'Save it as a separate proposal' })).toBeVisible();
   const again = sam.waitForResponse((r) => r.url().endsWith('/proposals') && r.request().method() === 'POST');
   await sam.getByLabel('Client name').press('Enter'); // checks again, and does not count as asking for a separate one
@@ -424,7 +750,7 @@ test('the same proposal is not added twice, by hand or by a lost answer, and a s
   await shot(sam, '18-repeat-phone');
   await sam.getByRole('button', { name: 'Save it as a separate proposal' }).click();
   await expect(sam.getByRole('heading', { name: 'Harbour Group', level: 1 })).toBeVisible();
-  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await goTo(sam, 'Proposals');
   await expect(sam.getByRole('link', { name: 'Harbour Group' })).toHaveCount(2);
 });
 
@@ -433,21 +759,22 @@ test('the list shows each stage with its count, searching narrows both, and arch
   await newProposal(ada, 'Tamarind Logistics');
   await ada.getByRole('link', { name: 'Back to proposals' }).click();
   const link = ada.getByRole('link', { name: 'Tamarind Logistics' });
-  const stage = (name: string) => ada.getByRole('group', { name: 'Stage' }).getByRole('button', { name: new RegExp(`^\\d+ ${name}$`) });
+  const stage = (name: string) => ada.getByRole('group', { name: 'Stage' }).getByRole('button', { name: new RegExp(`^${name} \\d+$`) });
   await expect(link).toBeVisible();
 
   await stage('Draft').click();
   await expect(stage('Draft')).toHaveAttribute('aria-pressed', 'true');
   await expect(link).toBeVisible();
-  await stage('Sent').click();
+  await stage('Sent, no answer yet').click();
   await expect(link).toHaveCount(0);
 
   // The counts say where the matches are, even when the open stage has none
   await ada.getByLabel('Search').fill('tamarind');
-  await expect(stage('Sent')).toHaveText('0Sent');
-  await expect(stage('Draft')).toHaveText('1Draft');
+  await expect(stage('Sent, no answer yet')).toHaveText('Sent, no answer yet0');
+  await expect(stage('Draft')).toHaveText('Draft1');
   await stage('All').click();
   await expect(link).toBeVisible();
+  await filters(ada);
   await choose(ada, 'Client', 'Tamarind Logistics');
   await choose(ada, 'Created by', 'Ada');
   await expect(link).toBeVisible();
@@ -455,14 +782,14 @@ test('the list shows each stage with its count, searching narrows both, and arch
   await shot(ada, '14-stages');
 
   // Archived: off the list, only under Archived, and locked
-  await expect(stage('Archived')).toHaveText('0Archived');
+  await expect(stage('Archived')).toHaveText('Archived0');
   const actions = ada.getByRole('button', { name: 'Actions for Tamarind Logistics' });
   await actions.click();
   await ada.getByRole('menuitem', { name: 'Archive' }).click();
   await expect(ada.getByText('Tamarind Logistics is archived. You can find it under Archived.')).toBeVisible();
   await expect(link).toHaveCount(0);
-  await expect(stage('All')).toHaveText('0All');
-  await expect(stage('Draft')).toHaveText('0Draft');
+  await expect(stage('All')).toHaveText('All0');
+  await expect(stage('Draft')).toHaveText('Draft0');
   await stage('Archived').click();
   await expect(link).toBeVisible();
   await actions.click();
@@ -470,13 +797,13 @@ test('the list shows each stage with its count, searching narrows both, and arch
   await shot(ada, '25-archived');
   await ada.getByRole('menuitem', { name: 'View' }).click();
   await expect(ada.getByRole('heading', { name: 'Archived' })).toBeVisible();
-  await expect(ada.getByRole('button', { name: 'Write the proposal' })).toHaveCount(0);
+  await expect(ada.getByRole('button', { name: 'Write the proposal', exact: true })).toHaveCount(0);
   await expect(ada.getByLabel('Project scope')).toBeDisabled();
   await shot(ada, '25-archived-proposal');
 
   // Restored: a draft again, back on the list
   await ada.getByRole('button', { name: 'Restore' }).click();
-  await expect(ada.getByRole('button', { name: 'Write the proposal' })).toBeEnabled();
+  await expect(ada.getByRole('button', { name: 'Write the proposal', exact: true })).toBeEnabled();
   await ada.getByRole('link', { name: 'Back to proposals' }).click();
   await expect(link).toBeVisible();
 });
@@ -519,7 +846,7 @@ test('a PDF fills in the call details, chosen or dropped, without touching what 
   await expect(area).toHaveCSS('border-color', 'rgb(11, 93, 78)'); // it shows where the file will go
   await shot(sam, '20-drag');
   await drag(file('call.pdf'), area);
-  await expect(sam.getByRole('button', { name: 'Save and continue' })).toBeDisabled(); // or the answer would arrive too late
+  await expect(sam.getByRole('button', { name: 'Save without writing' })).toBeDisabled(); // or the answer would arrive too late
   await drag(file('second.pdf'), sam.locator('label', { hasText: 'Reading…' })); // busy, so nothing happens
   await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
   await expect(sam.getByLabel('Pricing')).toHaveValue('$12,000');
@@ -546,7 +873,7 @@ test('a PDF fills in the call details, chosen or dropped, without touching what 
   await sam.getByLabel('Company', { exact: true }).fill('LUMEN'); // a shorter name for the same company, so files about it still fit
   await sam.getByLabel('Client email').fill('bola@swift.example');
   await sam.getByLabel('Date of call').fill('2026-12-20');
-  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   await expect(sam.getByRole('heading', { name: 'LUMEN', level: 1 })).toBeVisible();
   const attached = sam.getByRole('button', { name: /^Download .*\.pdf$/ });
   await expect(attached).toHaveText(['call.pdf']);
@@ -562,16 +889,16 @@ test('a PDF fills in the call details, chosen or dropped, without touching what 
     await expect(sam.getByText(new RegExp(`Attached when you save: .*${name}`))).toBeVisible();
   }
   await shot(sam, '26-attached');
-  await sam.getByRole('button', { name: 'Save details' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   await expect(attached).toHaveText(['call.pdf', 'brief.pdf', 'later.pdf']);
 
   // The proposal is saved even when its file is not, and says so
   await sam.route('**/materials', (route) => route.abort());
   await choosePdf('lost.pdf');
   await expect(sam.getByText('Attached when you save: lost.pdf')).toBeVisible();
-  await sam.getByRole('button', { name: 'Save details' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   await expect(sam.getByText('The details are saved, but lost.pdf is not attached.')).toBeVisible();
-  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await goTo(sam, 'Proposals');
   await sam.getByRole('link', { name: 'New proposal' }).click();
   await sam.getByLabel('Timeline').fill('Not theirs.');
   await choosePdf('call.pdf');
@@ -586,11 +913,11 @@ test('a PDF fills in the call details, chosen or dropped, without touching what 
   }
   await expect(sam.getByLabel('Timeline')).toHaveValue('');
   asked = answer(true);
-  await sam.getByRole('button', { name: 'Save and continue' }).click();
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
   expect(await asked).toContain('The proposal is saved, but freight.pdf is not attached.');
   await expect(sam.getByRole('heading', { name: 'Harbour Freight Ltd', level: 1 })).toBeVisible();
   await sam.unroute('**/materials');
-  await sam.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await goTo(sam, 'Proposals');
   await sam.getByRole('link', { name: 'LUMEN', exact: true }).click();
   await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
   await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
@@ -614,7 +941,7 @@ test('going back from a new proposal asks first when something is typed', async 
 
 test('an admin adds someone with the role they picked', async ({ browser }) => {
   const ada = await as(browser, 'ada');
-  await ada.getByRole('link', { name: 'Team' }).click();
+  await goTo(ada, 'Team');
   await ada.getByLabel('Name', { exact: true }).fill('Tola Ade');
   await ada.getByLabel('Email').fill('tola@koya.example');
   await ada.getByLabel('First password').fill('a long password');
@@ -642,7 +969,7 @@ test('an admin adds someone with the role they picked', async ({ browser }) => {
   await expect(tola.getByText('Your password is changed.')).toBeVisible();
   await expect(tola.getByLabel('Current password')).toHaveValue('');
   await shot(tola, '28-account');
-  await tola.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await goTo(tola, 'Proposals');
   await expect(tola.getByRole('heading', { name: 'Proposals', exact: true })).toBeVisible();
 
   // Forgotten, so Ada sets a new one
@@ -661,14 +988,14 @@ test('light, dark or the same as the computer, and the client always sees white 
   const problems: string[] = [];
   page.on('console', (m) => m.type() === 'error' && /hydrat|React error #4/i.test(m.text()) && problems.push(m.text()));
   await page.emulateMedia({ colorScheme: 'dark' });
-  await signIn(page, 'sam');
+  await signIn(page, 'ava');
   expect(await dark()).toBe(true); // nothing chosen yet, so it follows the computer
   await page.emulateMedia({ colorScheme: 'light' });
   await expect.poll(dark).toBe(false);
 
   await page.getByLabel('Theme').click();
   const [button, menu] = [await page.getByLabel('Theme').boundingBox(), await page.getByRole('listbox').boundingBox()];
-  expect(menu!.y - button!.y - button!.height).toBeLessThan(12); // it opens right under its button
+  expect(button!.y - menu!.y - menu!.height).toBeLessThan(12); // it opens right above its button, which is at the bottom
   await page.getByRole('option', { name: 'Dark' }).click();
   expect(await dark()).toBe(true);
   await page.reload({ waitUntil: 'commit' });
@@ -703,7 +1030,7 @@ test('pages show the shape of what is coming while they load, not the word', asy
     });
     await page.goto(url);
     await expect(shapes.first()).toBeVisible();
-    await expect(page.getByRole('link', { name: /^Koya/ })).toBeVisible(); // the top bar does not wait
+    await expect(page.getByRole('link', { name: /^Koya/ })).toBeVisible(); // the menu does not wait
     // Screen readers are told; nobody else sees the word
     await expect(page.getByText(/loading/i)).toHaveCount(1);
     await expect(page.getByText(/loading/i)).toHaveCSS('width', '1px');
@@ -729,7 +1056,7 @@ test('pages show the shape of what is coming while they load, not the word', asy
     await expect(shapes.first()).toHaveCSS('animation-iteration-count', '1');
     await page.emulateMedia({ reducedMotion: null });
   });
-  await expect(all).toHaveText(/^\d+All$/);
+  await expect(all).toHaveText(/^All\d+$/);
   await slow(proposal, '**/me', 'proposal-signing-in');
   await slow(proposal, '**/proposals/*-*', 'proposal');
   await expect(page.getByRole('heading', { name: 'Kestrel Logistics' })).toBeVisible();
@@ -753,12 +1080,16 @@ test('required fields have a red asterisk, and no others do', async ({ page }) =
   await page.goto('/login');
   await expect(page.getByLabel('Email')).toBeVisible();
   expect(await marked()).toEqual(['Email', 'Password']);
+  const icons = await page.locator('link[rel=icon]').evaluateAll((links) => links.map((l) => (l as HTMLLinkElement).href));
+  expect(icons).toHaveLength(2); // one for every browser, and a sharp one for those that take it
+  for (const icon of icons) expect((await page.request.get(icon)).headers()['content-type']).toMatch(/^image\//);
   await signIn(page, 'ada');
   await page.getByRole('link', { name: 'New proposal' }).click();
   await expect(page.getByLabel('Client name')).toBeVisible();
+  await expect(page.getByRole('button', { name: 'Save and write the proposal' })).toBeInViewport({ ratio: 1 }); // without scrolling to the end of the form
   expect(await marked()).toEqual(['Client name', 'Company', 'Client email', 'Date of call', 'Salesperson']);
   await shot(page, '17-required');
-  await page.getByRole('link', { name: 'Team' }).click();
+  await goTo(page, 'Team');
   await expect(page.getByLabel('First password')).toBeVisible();
   expect(await marked()).toEqual(['Name', 'Email', 'First password']);
 });
@@ -769,15 +1100,30 @@ test('every screen fits a small phone', async ({ browser }) => {
   await fits(ada);
   await shot(ada, 'phone-1-login');
   await signIn(ada, 'ada');
-  await ada.getByRole('link', { name: 'Team' }).click();
+  await goTo(ada, 'Team');
   await expect(ada.getByLabel('Role for Ava')).toBeInViewport({ ratio: 1 }); // the table would scroll sideways and cut it off
   await fits(ada);
   await shot(ada, 'phone-2-team');
-  await ada.getByRole('link', { name: 'Your account' }).click();
+  // The menu slides in, keeps the keyboard inside it, and is gone once it has been used
+  const menu = ada.getByRole('dialog', { name: 'Menu' });
+  await ada.getByRole('button', { name: 'Menu', exact: true }).click();
+  await expect(menu).toBeInViewport({ ratio: 1 });
+  for (const label of ['Proposals', /^Notifications/, 'Reports', 'Claude usage', 'Problems', 'Team', /Your account/]) await expect(menu.getByRole('link', { name: label, exact: true })).toBeVisible();
+  for (let i = 0; i < 14; i++) await ada.keyboard.press('Tab');
+  expect(await menu.evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await ada.waitForTimeout(300);
+  await fits(ada);
+  if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/phone-8-menu.png` });
+  await ada.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(ada.getByRole('button', { name: 'Menu', exact: true })).toBeFocused();
+  await ada.getByRole('button', { name: 'Menu', exact: true }).click();
+  await menu.getByRole('link', { name: 'Your account' }).click();
+  await expect(menu).toHaveCount(0);
   await expect(ada.getByLabel('Current password')).toBeVisible();
   await fits(ada);
   await shot(ada, 'phone-7-account');
-  await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await goTo(ada, 'Proposals');
   await ada.getByRole('link', { name: 'New proposal' }).click();
   await expect(ada.getByRole('heading', { name: 'New proposal' })).toBeVisible();
   await fits(ada);
@@ -786,8 +1132,8 @@ test('every screen fits a small phone', async ({ browser }) => {
 
   await newProposal(ada, 'Adebayo-Williamson International Logistics', { Timeline: '6 weeks', Pricing: '$8,000' });
   await fits(ada);
-  await ada.getByRole('button', { name: 'Write the proposal' }).click();
-  await ada.getByRole('button', { name: 'Edit Pricing' }).click();
+  await ada.getByRole('button', { name: 'Write the proposal', exact: true }).click();
+  await edit(ada).click();
   await expect(ada.getByLabel('Pricing text')).toBeVisible();
   await fits(ada);
   await ada.getByRole('button', { name: 'Cancel' }).click();
@@ -802,7 +1148,7 @@ test('every screen fits a small phone', async ({ browser }) => {
   await fits(ada);
   if (process.env.SHOTS) await ada.screenshot({ path: `${process.env.SHOTS}/phone-5-approve.png` });
   await ada.getByRole('button', { name: 'Cancel' }).click();
-  await ada.getByRole('link', { name: 'Proposals', exact: true }).click();
+  await goTo(ada, 'Proposals');
   await expect(ada.getByRole('link', { name: 'Adebayo-Williamson' })).toBeVisible();
   await fits(ada);
   await shot(ada, 'phone-6-list');
@@ -869,6 +1215,8 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await expect(rows.nth(2).getByRole('alert')).toHaveCount(0);
   await expect(rows.nth(2).getByText('Preparing the PDF…')).toHaveCount(0);
 
+  await expect(page.getByLabel('Created from')).toBeHidden(); // folded until asked for
+  await filters(page);
   await page.getByLabel('Client', { exact: true }).click();
   await expect(page.getByRole('option')).toHaveCount(3); // all clients, Ọ̀ṣun Foods and one Lumen Health
   await expect(page.getByPlaceholder('Search clients')).toBeFocused();
@@ -889,7 +1237,7 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await shot(page, '22-search-select');
   await page.getByRole('option', { name: 'Sue' }).click();
   await expect(rows).toHaveCount(1);
-  await expect(page.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /Draft/ })).toHaveText('1Draft');
+  await expect(page.getByRole('group', { name: 'Stage' }).getByRole('button', { name: /Draft/ })).toHaveText('Draft1');
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await expect(rows).toHaveCount(3);
 
@@ -913,6 +1261,7 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await fits(page);
   await shot(page, '15-filters-1024');
   await page.getByRole('button', { name: 'Clear filters' }).click();
+  await filters(page);
 
   // On a tablet the cards go side by side
   await page.setViewportSize({ width: 768, height: 1024 });
@@ -922,7 +1271,7 @@ test('the list is filtered by client, by who created it and by date', async ({ b
   await fits(page);
   await shot(page, '15-list-tablet');
 
-  // On a phone every stage is in view without scrolling sideways, and the filters stay folded until asked for
+  // On a phone every stage is in view without scrolling sideways, and the empty ones are left out
   await page.setViewportSize({ width: 360, height: 740 });
   for (const button of await page.getByRole('group', { name: 'Stage' }).getByRole('button').all()) await expect(button).toBeInViewport({ ratio: 1 });
   await expect(page.getByLabel('Created from')).toBeHidden();

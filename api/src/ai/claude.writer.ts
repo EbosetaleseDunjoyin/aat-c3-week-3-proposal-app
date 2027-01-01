@@ -6,7 +6,8 @@ import { z } from 'zod';
 import { env, MODEL } from '../config.js';
 import { StepError } from '../errors.js';
 import { READ_FIELDS, SECTION_KEYS, SECTIONS } from '../proposals/sections.js';
-import { type DraftInput, type Facts, type Material, type SectionInput, Writer } from './writer.js';
+import { costOf, promptOf } from './price.js';
+import { type DraftInput, type Facts, type Material, type SectionInput, type Used, Writer } from './writer.js';
 
 /** Both the reader and the writer need this: a "4" that the reader takes for a number is a fact by the time it reaches the writer. */
 const SHORTHAND = `- Notes can be shorthand, where "2" and "4" stand for "to" and "for": "report 4 finance 2 check" is a report for finance to check, not four of anything. In shorthand notes, read every 2 and 4 as the word first. If that makes sense, it is the word, so do not state a number.`;
@@ -76,15 +77,15 @@ export class ClaudeWriter extends Writer {
   // Two attempts of 130 s stay inside Vercel's 300 s limit.
   private readonly client = new Anthropic({ apiKey: env('ANTHROPIC_API_KEY'), timeout: 130_000, maxRetries: 1 });
 
-  read(file: Material) {
-    return this.ask(FactsSchema, READER, [file], 'Fill in the fields from the attached document.');
+  read(file: Material, used?: Used) {
+    return this.ask(FactsSchema, READER, [file], 'Fill in the fields from the attached document.', used);
   }
 
-  generate(input: DraftInput) {
-    return this.write(DraftSchema, input, 'Write the full proposal.');
+  generate(input: DraftInput, used?: Used) {
+    return this.write(DraftSchema, input, 'Write the full proposal.', used);
   }
 
-  async regenerate({ intake, materials, content, section, instruction }: SectionInput) {
+  async regenerate({ intake, materials, content, section, instruction }: SectionInput, used?: Used) {
     const task = [
       `Here is the current proposal:\n${JSON.stringify(content, null, 2)}`,
       `Rewrite only the "${section}" section (${SECTIONS[section]}). Keep it consistent with the other sections, which stay as they are.`,
@@ -92,10 +93,10 @@ export class ClaudeWriter extends Writer {
         ? `The salesperson asked for this change: ${instruction}\nFacts in their request count as given.`
         : 'Give a clearly better version of the same content.',
     ].join('\n\n');
-    return (await this.write(SectionSchema, { intake, materials }, task)).text;
+    return (await this.write(SectionSchema, { intake, materials }, task, used)).text;
   }
 
-  private write<T>(schema: z.ZodType<T>, { intake, materials }: DraftInput, task: string) {
+  private write<T>(schema: z.ZodType<T>, { intake, materials }: DraftInput, task: string, used?: Used) {
     const blank = Object.entries(intake).filter(([key, value]) => key !== 'client_email' && !value?.trim()).map(([key]) => key);
     const { client_email: _, ...facts } = intake;
     const prompt = [
@@ -104,10 +105,10 @@ export class ClaudeWriter extends Writer {
       materials.length ? `Attached: ${materials.map((m) => m.name).join(', ')}.` : 'There is no supporting material.',
       task,
     ].filter(Boolean).join('\n\n');
-    return this.ask(schema, SYSTEM, materials, prompt);
+    return this.ask(schema, SYSTEM, materials, prompt, used);
   }
 
-  private async ask<T>(schema: z.ZodType<T>, system: string, materials: Material[], prompt: string): Promise<T> {
+  private async ask<T>(schema: z.ZodType<T>, system: string, materials: Material[], prompt: string, used?: Used): Promise<T> {
     const attachments = materials.map(
       (m): Anthropic.DocumentBlockParam => ({
         type: 'document',
@@ -134,6 +135,7 @@ export class ClaudeWriter extends Writer {
       this.logger.log(
         `${MODEL} ${response.id} stop=${response.stop_reason} in=${response.usage.input_tokens} cached=${response.usage.cache_read_input_tokens ?? 0} out=${response.usage.output_tokens}`,
       );
+      await used?.({ model: MODEL, input_tokens: promptOf(response.usage), output_tokens: response.usage.output_tokens, cost_usd: costOf(MODEL, response.usage) });
       if (response.stop_reason === 'refusal') throw failed('Claude declined to write this. Check the notes and attachments for anything unrelated to the proposal.');
       if (response.stop_reason !== 'end_turn' || !response.parsed_output) throw failed('Claude’s answer was cut off. Try again, or attach less material.');
       return response.parsed_output;

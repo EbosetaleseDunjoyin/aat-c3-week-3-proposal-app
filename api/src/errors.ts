@@ -1,8 +1,9 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, Logger } from '@nestjs/common';
-import { randomUUID } from 'node:crypto';
-import type { Response } from 'express';
+import type { Request, Response } from 'express';
 import { ZodError } from 'zod';
+import type { User } from './auth/permissions.js';
 import { TooMany } from './limits.js';
+import { Problems } from './reports/problems.js';
 
 /** A failure in a named step (log, generation, pdf, storage, email, record), so people can see what broke. */
 export class StepError extends Error {
@@ -29,7 +30,9 @@ const refusal = (status: number, message: string) => (status === 413 ? 'That is 
 export class ErrorFilter implements ExceptionFilter {
   private readonly logger = new Logger('Error');
 
-  catch(error: unknown, host: ArgumentsHost) {
+  constructor(private readonly problems: Problems) {}
+
+  async catch(error: unknown, host: ArgumentsHost) {
     const res = host.switchToHttp().getResponse<Response>();
     if (error instanceof HttpException) {
       if (error instanceof TooMany) res.setHeader('Retry-After', error.retryAfter);
@@ -44,10 +47,19 @@ export class ErrorFilter implements ExceptionFilter {
     const http = error as { status?: number; expose?: boolean };
     if (http?.expose && http.status) return res.status(http.status).json({ message: refusal(http.status, messageOf(error)) });
 
-    const reference = randomUUID().slice(0, 8);
+    const reference = Problems.reference();
     this.logger.error(`[${reference}] ${messageOf(error)}`, error instanceof Error ? error.stack : undefined);
     if (error instanceof StepError) {
       if (error.cause) this.logger.error(`[${reference}] cause: ${messageOf(error.cause)}`);
+    }
+    // Too many sign-ins, for one, is nobody's to solve
+    if (!(error instanceof StepError) || error.status >= 500) {
+      const req = host.switchToHttp().getRequest<Request & { user?: User }>();
+      const route = (req.route as { path?: string } | undefined)?.path ?? ''; // as it is in the code, without what a client's link is made of
+      const proposal = route.startsWith('/proposals/:id') ? String(req.params.id) : undefined;
+      await this.problems.log({ reference, step: error instanceof StepError ? error.step : '', message: messageOf(error), route: `${req.method} ${route}`, user: req.user?.id, proposal });
+    }
+    if (error instanceof StepError) {
       return res.status(error.status).json({ message: error.message, step: error.step, reference });
     }
     res.status(500).json({ message: `Something went wrong on the server. Reference: ${reference}`, reference });

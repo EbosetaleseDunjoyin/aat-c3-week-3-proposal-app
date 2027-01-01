@@ -10,7 +10,7 @@ import type { Role } from '../src/auth/permissions.js';
 import { Db } from '../src/db.js';
 import { Files } from '../src/delivery/files.js';
 import { type Email, Mailer, MailError } from '../src/delivery/mailer.js';
-import { type Draft, type DraftInput, type Facts, type Material, type SectionInput, Writer } from '../src/ai/writer.js';
+import { type Draft, type DraftInput, type Facts, type Material, type SectionInput, type Use, type Used, Writer } from '../src/ai/writer.js';
 import type { Content } from '../src/proposals/sections.js';
 
 export const CONTENT: Content = {
@@ -140,21 +140,25 @@ class FakeWriter extends Writer {
     recommended_services: 'Portal build and training', proposed_timeline: '', estimated_pricing: '$12,000',
   };
   error: Error | null = null;
+  use: Use = { model: 'claude-haiku-5-5', input_tokens: 2_000, output_tokens: 8_000, cost_usd: 0.0042 };
   calls: (DraftInput | SectionInput)[] = [];
   reads: Material[] = [];
-  async read(file: Material) {
+  async read(file: Material, used?: Used) {
     this.reads.push(file);
     if (this.error) throw this.error;
+    await used?.(this.use);
     return this.found;
   }
-  async generate(input: DraftInput) {
+  async generate(input: DraftInput, used?: Used) {
     this.calls.push(input);
     if (this.error) throw this.error;
+    await used?.(this.use);
     return structuredClone(this.draft);
   }
-  async regenerate(input: SectionInput) {
+  async regenerate(input: SectionInput, used?: Used) {
     this.calls.push(input);
     if (this.error) throw this.error;
+    await used?.(this.use);
     return this.section;
   }
 }

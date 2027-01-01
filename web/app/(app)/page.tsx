@@ -1,6 +1,6 @@
 'use client';
 import { cn } from 'cn';
-import { FileText, ListFilter, Plus, Search } from 'lucide-react';
+import { Archive, ArchiveRestore, ClipboardCheck, Download, Eye, FileText, ListFilter, Pencil, PencilLine, Plus, Search, TriangleAlert } from 'lucide-react';
 import Link from 'next/link';
 import { useEffect, useRef, useState } from 'react';
 import { Field } from '@/components/field';
@@ -17,7 +17,7 @@ import { Skeleton } from '@/components/ui/skeleton';
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
 import { api, downloadPdf, errorText } from '@/lib/api';
 import { dateTime, day, fieldDay } from '@/lib/format';
-import { type ProposalRow, type Stage, STATUS } from '@/lib/types';
+import { type ProposalRow, type Stage, stageOf, STATUS } from '@/lib/types';
 
 const STAGES = Object.keys(STATUS) as Stage[];
 const PER_PAGE = 10;
@@ -25,11 +25,14 @@ const EVERYTHING = { status: '' as Stage | '', search: '', client: '', owner: ''
 
 /** What an empty stage says when nothing else narrows the list. */
 const EMPTY: Partial<Record<Stage | '', string>> = {
-  '': 'Every proposal is archived.', pending_approval: 'Nothing is waiting for approval.', archived: 'Nothing is archived.',
+  '': 'Every proposal is archived.', pending_approval: 'Nothing is waiting for approval.', client_changes: 'No client is waiting for a change.', rejected: 'No client has rejected a proposal.', archived: 'Nothing is archived.',
 };
 
+/** These wait for one of us. */
+const WAITS: (Stage | '')[] = ['pending_approval', 'changes_requested', 'client_changes'];
+const ICON = { View: Eye, Edit: Pencil, Revise: PencilLine, Review: ClipboardCheck };
 /** Archived ones are only listed under Archived. */
-const isIn = (r: ProposalRow, stage: Stage | '') => (r.archived_at ? stage === 'archived' : !stage || r.status === stage);
+const isIn = (r: ProposalRow, stage: Stage | '') => (r.archived_at ? stage === 'archived' : !stage || stageOf(r) === stage);
 /** The same company typed with other capitals or a stray space is one client. */
 const clientOf = (r: ProposalRow) => r.company_name.trim().toLowerCase();
 /** With a time it is read as local, so it is the same day wherever the reader is. */
@@ -37,6 +40,10 @@ const callDay = (r: ProposalRow) => r.date_of_call && day(`${r.date_of_call}T00:
 /** Names a value on a card. In the table the heading does. */
 const Label = ({ children }: { children: string }) => <span className="block text-xs text-muted-foreground lg:hidden">{children}</span>;
 const HALF = 'max-lg:basis-[calc(50%-0.5rem)]'; // two to a line on a card
+function NextIcon({ of }: { of: keyof typeof ICON }) {
+  const Icon = ICON[of];
+  return <Icon aria-hidden />;
+}
 /** Each value once, by name. */
 const choices = (list: [value: string, name: string][] = []) => [...new Map(list)].sort(([, a], [, b]) => a.localeCompare(b));
 
@@ -51,7 +58,7 @@ export default function Register() {
   const list = useRef<HTMLDivElement>(null);
   // Approvers come here to find what is waiting for them
   const [filters, setFilters] = useState<typeof EVERYTHING>({ ...EVERYTHING, status: me.role === 'approver' ? 'pending_approval' : '' });
-  const [open, setOpen] = useState(false); // only matters on small screens, where the filters are folded away
+  const [open, setOpen] = useState(false);
   const { status, search, client, owner, from, to } = filters;
   const set = (change: Partial<typeof EVERYTHING>) => {
     setFilters((f) => ({ ...f, ...change }));
@@ -85,9 +92,10 @@ export default function Register() {
     list.current!.scrollIntoView(); // the buttons are below the list, and the new rows start above it
   }
   /** What this person can do next with a proposal. */
-  const next = (r: ProposalRow) => {
+  const next = (r: ProposalRow): keyof typeof ICON => {
     if (r.archived_at) return 'View';
     if (canWrite && (r.status === 'draft' || r.status === 'changes_requested')) return 'Edit';
+    if (canWrite && ['client_changes', 'rejected'].includes(stageOf(r))) return 'Revise';
     const canReview = me.permissions.includes('proposal.review') && (me.role === 'admin' || r.owner_id !== me.id);
     return canReview && r.status === 'pending_approval' ? 'Review' : 'View';
   };
@@ -108,13 +116,15 @@ export default function Register() {
   const stage = (value: Stage | '', label: string) => (
     <button
       key={value} type="button" aria-pressed={status === value} onClick={() => set({ status: value })}
-      className="group grid content-start gap-1.5 border-b-3 border-b-transparent bg-card px-3 pt-3.5 pb-2.5 text-left outline-none last:odd:col-span-full sm:px-5 lg:min-w-max lg:flex-1 hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:ring-inset aria-pressed:border-b-primary aria-pressed:bg-accent"
+      className={cn(
+        'flex h-10 items-center gap-2 rounded-full border bg-card px-3.5 text-sm font-medium outline-none hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 aria-pressed:border-primary aria-pressed:bg-accent aria-pressed:text-accent-foreground',
+        // On a phone an empty stage would only push the list down
+        count(value) ? WAITS.includes(value) && 'bg-highlighter/30 hover:bg-highlighter/45 dark:bg-highlighter/15' : value && status !== value && 'text-muted-foreground max-sm:hidden',
+      )}
     >
-      <span className="text-2xl leading-none font-semibold tabular-nums">{count(value) ?? (error ? '–' : <Skeleton className="h-6 w-8" />)}</span>
-      <span className="flex items-center gap-1.5 text-[0.8125rem] text-muted-foreground sm:text-sm group-aria-pressed:text-accent-foreground">
-        {value && <span aria-hidden className={cn('size-2 shrink-0 rounded-full border-[1.5px]', DOT[value])} />}
-        {label}
-      </span>
+      {value && <span aria-hidden className={cn('size-2 shrink-0 rounded-full border-[1.5px]', DOT[value])} />}
+      {label}
+      <span className="font-normal tabular-nums">{count(value) ?? (error ? '–' : <Skeleton className="h-4 w-4" />)}</span>
     </button>
   );
 
@@ -137,29 +147,26 @@ export default function Register() {
       </div>
       <Problem>{error}</Problem>
 
-      <Card className="py-0">
-        {/* The gaps let the border colour through, which draws the lines between the cells */}
-        <div role="group" aria-label="Stage" className="grid grid-cols-2 gap-px bg-border sm:grid-cols-3 lg:flex">
-          {stage('', 'All')}
-          {/* Sending lasts seconds, so it only takes up room when something is in it */}
-          {STAGES.filter((s) => s !== 'sending' || status === s || count(s)).map((s) => stage(s, STATUS[s]))}
-        </div>
-      </Card>
+      <div role="group" aria-label="Stage" className="flex flex-wrap gap-2">
+        {stage('', 'All')}
+        {/* Sending lasts seconds, so it only takes up room when something is in it */}
+        {STAGES.filter((s) => s !== 'sending' || status === s || count(s)).map((s) => stage(s, STATUS[s]))}
+      </div>
 
       {/* Below a laptop this box dissolves: the filters and each proposal are cards of their own */}
       <Card ref={list} tabIndex={-1} className="outline-none gap-0 py-0 max-lg:gap-3 max-lg:overflow-visible max-lg:bg-transparent max-lg:shadow-none max-lg:ring-0">
-        <div className="grid gap-4 p-3 max-lg:rounded-xl max-lg:border max-lg:bg-card max-lg:shadow-xs sm:p-4 lg:border-b lg:flex lg:items-end lg:gap-3">
-          <div className="flex gap-2 lg:flex-1">
+        <div className="grid gap-4 p-3 max-lg:rounded-xl max-lg:border max-lg:bg-card max-lg:shadow-xs sm:p-4 lg:border-b">
+          <div className="flex gap-2">
             <label className="relative flex-1">
               <span className="sr-only">Search</span>
               <Search aria-hidden className="absolute top-3 left-3 size-4 text-muted-foreground" />
               <Input type="search" className="pl-9 text-ellipsis" value={search} onChange={(e) => set({ search: e.target.value })} placeholder="Company, client or salesperson" />
             </label>
-            <Button variant="outline" className="lg:hidden" aria-expanded={open} aria-label={on ? `Filters, ${on} on` : 'Filters'} onClick={() => setOpen(!open)}>
+            <Button variant="outline" aria-expanded={open} aria-label={on ? `Filters, ${on} on` : 'Filters'} onClick={() => setOpen(!open)}>
               <ListFilter aria-hidden />Filters{on > 0 && <span className="tabular-nums">{on}</span>}
             </Button>
           </div>
-          <div className={cn('grid grid-cols-2 items-end gap-3 lg:auto-cols-[8.5rem] lg:grid-flow-col lg:grid-cols-none', !open && 'max-lg:hidden')}>
+          <div className={cn('grid grid-cols-2 items-end gap-3 lg:auto-cols-fr lg:grid-flow-col lg:grid-cols-none', !open && 'hidden')}>
             {pick('client', 'Client', 'Search clients', 'All clients', choices(rows?.map((r) => [clientOf(r), r.company_name.trim()])), seesOthers ? '' : 'max-lg:col-span-2')}
             {/* Salespeople are only sent their own, so there is nobody to choose between */}
             {seesOthers && pick('owner', 'Created by', 'Search people', 'Whole team', choices(rows?.map((r) => [r.owner_id, r.owner_name])))}
@@ -198,17 +205,18 @@ export default function Register() {
                   </TableCell>
                   <TableCell className={cn('tabular-nums lg:text-muted-foreground', HALF)}><Label>Date of call</Label>{callDay(r) ?? '–'}</TableCell>
                   <TableCell className="max-lg:-order-1 max-lg:basis-full">
-                    <StatusBadge status={r.status} />
-                    {r.has_error && <span className="mt-1 block text-destructive">Delivery problem</span>}
+                    <StatusBadge status={stageOf(r)} />
+                    {r.client_asked_at && !['client_changes', 'rejected'].includes(stageOf(r)) && <span className="mt-1 block text-muted-foreground">{r.client_rejected ? 'Client rejected the last version' : 'Client wants changes'}</span>}
+                    {r.has_error && <span className="mt-1 flex items-center gap-1 text-destructive"><TriangleAlert aria-hidden className="size-3.5" />Not delivered</span>}
                   </TableCell>
                   <TableCell className={cn('tabular-nums lg:text-muted-foreground', HALF)}><Label>Created</Label>{day(r.created_at)}</TableCell>
                   <TableCell className={cn('tabular-nums lg:text-muted-foreground', HALF)}><Label>Last change</Label>{dateTime(r.updated_at)}</TableCell>
                   <TableCell className="text-right max-lg:-order-2 max-lg:-mt-1.5 max-lg:-mr-2 lg:py-0! lg:pr-1! xl:pr-2!">
                     <RowMenu name={r.company_name}>
-                      <RowAction asChild><Link href={`/proposals/${r.id}`}>{next(r)}</Link></RowAction>
-                      <RowAction disabled={note.id === r.id && !note.problem} onSelect={() => savePdf(r)}>Download PDF</RowAction>
+                      <RowAction asChild><Link href={`/proposals/${r.id}`}><NextIcon of={next(r)} />{next(r)}</Link></RowAction>
+                      <RowAction disabled={note.id === r.id && !note.problem} onSelect={() => savePdf(r)}><Download aria-hidden />Download PDF</RowAction>
                       {canWrite && r.status !== 'sending' && (
-                        <RowAction onSelect={() => move(r, r.archived_at ? 'restore' : 'archive')}>{r.archived_at ? 'Restore' : 'Archive'}</RowAction>
+                        <RowAction onSelect={() => move(r, r.archived_at ? 'restore' : 'archive')}>{r.archived_at ? <><ArchiveRestore aria-hidden />Restore</> : <><Archive aria-hidden />Archive</>}</RowAction>
                       )}
                     </RowMenu>
                   </TableCell>

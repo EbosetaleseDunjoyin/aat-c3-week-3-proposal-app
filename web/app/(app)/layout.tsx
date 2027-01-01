@@ -1,14 +1,12 @@
 'use client';
-import { LogOut, UserRound } from 'lucide-react';
-import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useState } from 'react';
-import { MeContext } from '@/components/me';
+import { AppNav } from '@/components/app-nav';
 import { LoadingPage, LoadingProposal } from '@/components/loading';
+import { MeContext } from '@/components/me';
 import { Notice } from '@/components/notice';
-import { ThemePicker } from '@/components/theme-picker';
+import { NoticesProvider } from '@/components/notices';
 import { Button } from '@/components/ui/button';
-import { Skeleton } from '@/components/ui/skeleton';
 import { api, ApiError, askAhead, errorText, onSignedOut, signOut } from '@/lib/api';
 import type { Me } from '@/lib/types';
 
@@ -52,45 +50,12 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
     );
   }
   const Loading = isProposal ? LoadingProposal : LoadingPage;
-
-  const tab = (href: string, label: string, here: boolean) => (
-    <Link
-      href={href} aria-current={here ? 'page' : undefined}
-      className="rounded-lg px-3 py-2 text-sm font-medium text-muted-foreground hover:bg-muted hover:text-foreground focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none aria-[current]:bg-accent aria-[current]:text-accent-foreground"
-    >
-      {label}
-    </Link>
-  );
-
   return (
     <MeContext.Provider value={me}>
-      <header className="sticky top-0 z-40 border-b bg-card">
-        <div className="mx-auto flex h-16 max-w-7xl items-center gap-2 px-4 sm:gap-4 sm:px-8">
-          <Link href="/" className="mr-1 font-semibold whitespace-nowrap text-primary sm:mr-4">Koya<span className="max-sm:hidden"> proposals</span></Link>
-          <nav className="mr-auto flex gap-1">
-            {tab('/', 'Proposals', path === '/' || path.startsWith('/proposals'))}
-            {me?.permissions.includes('user.manage') && tab('/team', 'Team', path === '/team')}
-          </nav>
-          {me ? (
-            <>
-              <Link
-                href="/account" aria-current={path === '/account' ? 'page' : undefined}
-                className="rounded-lg px-3 py-1.5 text-right text-sm leading-tight hover:bg-muted focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none aria-[current]:bg-accent max-sm:p-2.5"
-              >
-                <UserRound aria-hidden className="size-4 sm:hidden" />
-                <span className="block font-medium max-sm:hidden">{me.full_name}</span>
-                <span className="text-muted-foreground capitalize max-sm:hidden">{me.role}</span>
-                <span className="sr-only"> Your account</span>
-              </Link>
-              <ThemePicker />
-              <Button variant="ghost" className="px-3" onClick={signOut}>
-                <LogOut aria-hidden /><span className="max-sm:sr-only">Sign out</span>
-              </Button>
-            </>
-          ) : <Skeleton className="h-8 w-24 sm:w-56" />}
-        </div>
-      </header>
-      <main>{me ? children : <Loading />}</main>
+      <NoticesProvider ready={!!me}>
+        <AppNav me={me} />
+        <main className="lg:pl-60">{me ? children : <Loading />}</main>
+      </NoticesProvider>
     </MeContext.Provider>
   );
 }

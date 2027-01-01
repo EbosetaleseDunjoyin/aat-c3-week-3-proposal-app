@@ -1,3 +1,5 @@
+import type { ClientView } from './types';
+
 export const API_URL = (process.env.NEXT_PUBLIC_API_URL ?? '').replace(/\/$/, '');
 
 export class ApiError extends Error {
@@ -131,13 +133,29 @@ export const api = {
   },
 };
 
-/** Saves a file from the API on this computer. */
-export async function download(path: string, name: string) {
-  const url = URL.createObjectURL(await api.file(path));
+/** Saves a file on this computer. */
+function keep(file: Blob, name: string) {
+  const url = URL.createObjectURL(file);
   Object.assign(document.createElement('a'), { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);
 }
-export const downloadPdf = (p: { id: string; company_name: string }) => download(`/proposals/${p.id}/pdf`, `${p.company_name.trim()} proposal.pdf`);
+const pdfName = (company: string) => `${company.trim()} proposal.pdf`;
+export const download = async (path: string, name: string) => keep(await api.file(path), name);
+export const downloadPdf = (p: { id: string; company_name: string }) => download(`/proposals/${p.id}/pdf`, pdfName(p.company_name));
+
+/** A client's private page. Nobody is signed in there: the password goes where a session would. */
+export function clientLink(token: string, password: string) {
+  const ask = (method: string, what = '', body?: object) =>
+    // Only letters and digits count, and a long dash typed by a phone could not be sent
+    send(method, `/public/${encodeURIComponent(token)}${what}`, body, password.replace(/[^a-z\d]/gi, ''));
+  return {
+    open: async (): Promise<ClientView> => (await ask('GET')).json(),
+    approve: async (answer: { name: string; edition: string }): Promise<ClientView> => (await ask('POST', '/approve', answer)).json(),
+    requestChange: async (answer: { name: string; edition: string; request: string }): Promise<ClientView> => (await ask('POST', '/request-change', answer)).json(),
+    reject: async (answer: { name: string; edition: string; reason: string }): Promise<ClientView> => (await ask('POST', '/reject', answer)).json(),
+    pdf: async (company: string) => keep(await (await ask('GET', '/pdf')).blob(), pdfName(company)),
+  };
+}
 
 export const errorText = (error: unknown) => {
   if (!(error instanceof Error)) return 'Something went wrong. Try again.';

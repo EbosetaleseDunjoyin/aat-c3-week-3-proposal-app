@@ -32,7 +32,7 @@ export default function Login() {
   }
 
   return (
-    <main className="grid min-h-dvh bg-card lg:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
+    <main className="grid min-h-dvh bg-card min-[64rem]:grid-cols-[minmax(0,5fr)_minmax(0,6fr)]">
       <form onSubmit={submit} className="mx-auto grid w-full max-w-sm content-center gap-5 px-5 py-10 sm:px-0">
         <p className="font-semibold text-primary">Koya Talent</p>
         <div className="mb-2 grid gap-1.5">
@@ -54,7 +54,7 @@ export default function Login() {
         <Button className="w-full" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'}</Button>
       </form>
 
-      <div className="relative m-3 grid content-center justify-items-center gap-10 overflow-hidden rounded-2xl bg-[#084538] p-10 max-lg:hidden">
+      <div className="relative m-3 grid content-center justify-items-center gap-10 overflow-hidden rounded-2xl bg-[#084538] p-10 max-[64rem]:hidden">
         <PaperShader />
         <div aria-hidden className="relative grid w-full max-w-md -rotate-2 gap-4 rounded-md bg-card p-8 shadow-sheet">
           <div className="flex items-center justify-between">

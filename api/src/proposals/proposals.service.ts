@@ -1,17 +1,20 @@
 import {
-  ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, UnprocessableEntityException, UnsupportedMediaTypeException,
+  ConflictException, ForbiddenException, Injectable, Logger, NotFoundException, UnauthorizedException, UnprocessableEntityException,
+  UnsupportedMediaTypeException,
 } from '@nestjs/common';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { PERMISSIONS, type User } from '../auth/permissions.js';
 import { MODEL } from '../config.js';
 import { Db } from '../db.js';
-import { approvalEmail, clientEmail } from '../delivery/email.js';
+import { acceptedEmail, approvalEmail, clientEmail, rejectedEmail, requestEmail } from '../delivery/email.js';
 import { Files } from '../delivery/files.js';
-import { MailError, Mailer } from '../delivery/mailer.js';
-import { renderPdf } from '../delivery/pdf.js';
+import { type Email, MailError, Mailer, NotSetUp } from '../delivery/mailer.js';
+import { pdfName, renderPdf } from '../delivery/pdf.js';
 import { messageOf, StepError } from '../errors.js';
 import { Limits } from '../limits.js';
-import { type Material, Writer } from '../ai/writer.js';
+import { type Material, type Used, Writer } from '../ai/writer.js';
+import { Problems } from '../reports/problems.js';
+import { newPassword, samePassword } from './password.js';
 import {
   type Content, enforceGaps, type Gap, hasMarker, INTAKE_FIELDS, type Intake, SECTION_KEYS, type SectionKey, SECTIONS, sourcesOf, unmatchedFigures,
 } from './sections.js';
@@ -29,8 +32,17 @@ type Proposal = Record<Exclude<keyof Intake, 'date_of_call'>, string> & {
   content: Content | null;
   gaps: Gap[];
   approved_by: string | null;
+  approved_at: string | null;
   submitted_at: string | null;
   share_token: string;
+  share_password: string | null;
+  accepted_at: string | null;
+  accepted_by: string | null;
+  client_asked_at: string | null;
+  client_asked_by: string | null;
+  client_request: string | null;
+  client_rejected: boolean;
+  sent_at: string | null;
   pdf_path: string | null;
   last_error: { step: string; message: string; maybe_sent: boolean } | null;
   archived_at: string | null;
@@ -51,6 +63,21 @@ interface Upload {
   text?: string;
   file?: Buffer;
 }
+/** Someone with a client's link. */
+export interface Visit {
+  token: string;
+  password?: string;
+  ip: string;
+}
+/** What the client says: yes, no, or that something should change. */
+export interface Answer {
+  name: string;
+  /** The version they are looking at, as the page got it. */
+  edition: string;
+  says: 'yes' | 'change' | 'no';
+  /** What should change, or why not. */
+  words?: string;
+}
 interface Event {
   action: string;
   step?: string;
@@ -70,6 +97,7 @@ const LABEL: Record<Status, string> = {
   sent: 'already sent',
 };
 const MB = 1024 * 1024;
+const LINK_WINDOW = 15 * 60;
 const MAX_FILES = 5;
 const MAX_TOTAL = 15 * MB;
 export const MAX_TEXT = 200_000;
@@ -86,6 +114,7 @@ export class ProposalsService {
     private readonly files: Files,
     private readonly mailer: Mailer,
     private readonly limits: Limits,
+    private readonly problems: Problems,
   ) {}
 
   // ---- reading
@@ -99,7 +128,7 @@ export class ProposalsService {
     return {
       ...p,
       materials: materials.map(({ id, name, kind, size_bytes }) => ({ id, name, kind, size_bytes })),
-      email: { ...clientEmail(p), replyTo: repliesTo(p, user) },
+      email: { ...clientEmail(p), replyTo: repliesTo(p, user), attached: pdfName(p.company_name) },
       checks: {
         blockers: blockers(p),
         // A question is answered once its marker is gone from the text
@@ -134,14 +163,22 @@ export class ProposalsService {
   }
 
   async editIntake(user: User, id: string, version: number, input: Partial<Intake>) {
-    await this.change(user, id, { from: EDITABLE, version, event: { action: 'edit', detail: 'Intake details' } }, () => input);
+    await this.change(user, id, { from: EDITABLE, version, event: { action: 'edit', detail: 'Intake details' } }, (p) => {
+      // Whoever got the first version has the link and the password, and would see the next one too
+      if (p.sent_at && input.client_email !== undefined && input.client_email !== p.client_email) {
+        throw new ConflictException(`This proposal was already sent to ${p.client_email}, so the email address cannot change. Save a separate proposal for another address.`);
+      }
+      return input;
+    });
     return this.detail(user, id);
   }
 
-  async saveSection(user: User, id: string, version: number, section: SectionKey, text: string) {
-    await this.change(user, id, { from: EDITABLE, version, event: { action: 'edit', detail: SECTIONS[section] } }, (p) => {
+  /** Saves the sections it is given, all or none, and leaves the others as they are. */
+  async saveSections(user: User, id: string, version: number, changed: Partial<Content>) {
+    const detail = SECTION_KEYS.filter((key) => key in changed).map((key) => SECTIONS[key]).join(', ');
+    await this.change(user, id, { from: EDITABLE, version, event: { action: 'edit', detail } }, (p) => {
       if (!p.content) throw new ConflictException('Generate the proposal first.');
-      return { content: { ...p.content, [section]: text } };
+      return { content: { ...p.content, ...changed } };
     });
     return this.detail(user, id);
   }
@@ -150,7 +187,7 @@ export class ProposalsService {
   async readFile(user: User, input: Upload) {
     const material = checked(input);
     await this.payFor(user);
-    return this.writer.read(material);
+    return this.writer.read(material, this.used(user, 'read'));
   }
 
   async addMaterial(user: User, id: string, key: string, input: Upload) {
@@ -206,7 +243,7 @@ export class ProposalsService {
     if (!p.client_needs_summary.trim() && !p.project_scope.trim() && !materials.length) {
       throw new UnprocessableEntityException('Add the client’s needs, scope or some supporting material first.');
     }
-    const draft = await this.logged(user, id, 'generate', () => this.writer.generate({ intake: intakeOf(p), materials }));
+    const draft = await this.logged(user, id, 'generate', () => this.writer.generate({ intake: intakeOf(p), materials }, this.used(user, 'generate', id)));
     const { content, gaps } = enforceGaps(draft.content, draft.gaps, intakeOf(p), materials);
     await this.change(user, id, { from: EDITABLE, version, event: { action: 'generate', detail: `Written by ${MODEL}` } }, () => ({
       content, gaps, materials_used: draft.materials_used, ai_model: MODEL,
@@ -219,7 +256,7 @@ export class ProposalsService {
     const content = p.content;
     if (!content) throw new ConflictException('Generate the proposal first.');
     const text = await this.logged(user, id, 'regenerate', () =>
-      this.writer.regenerate({ intake: intakeOf(p), materials, content, section, instruction }),
+      this.writer.regenerate({ intake: intakeOf(p), materials, content, section, instruction }, this.used(user, 'regenerate', id)),
     );
     await this.log(user, id, { action: 'regenerate', detail: `Suggested a new version of ${SECTIONS[section]}` });
     return { text };
@@ -231,26 +268,28 @@ export class ProposalsService {
     const submitted = await this.change(user, id, { from: EDITABLE, version, event: { action: 'submit' } }, (p) => {
       const problems = blockers(p);
       if (problems.length) throw new UnprocessableEntityException(problems.map((b) => b.message).join(' '));
-      return { status: 'pending_approval', submitted_at: new Date(), review_comment: null };
+      // Made now, so the approver sees the email as it will go out. Kept after a reopening, because the client may have it already
+      return { status: 'pending_approval', submitted_at: new Date(), review_comment: null, share_password: p.share_password ?? newPassword() };
     });
-    await this.alertApprovers(user, submitted);
+    await this.tell(submitted, user, 'alert', { ...approvalEmail(submitted, user.full_name), replyTo: user.email }, (team) =>
+      team.filter((u) => PERMISSIONS[u.role].includes('proposal.review') && u.id !== user.id && u.id !== submitted.owner_id));
     return this.detail(user, id);
   }
 
-  /** The proposal is waiting whether or not this works, so a failure only goes in the activity log. */
-  private async alertApprovers(user: User, p: Proposal) {
-    const event: Event = { action: 'alert' };
+  /** Emails colleagues about what is already saved, whether or not this works, so a failure only goes in the activity log. */
+  private async tell(p: Proposal, by: User | null, action: string, email: Omit<Email, 'to'>, who: (team: User[]) => User[]) {
+    const event: Event = { action };
     try {
-      const people = (await this.db.call<User[]>('list_profiles'))
-        .filter((u) => PERMISSIONS[u.role].includes('proposal.review') && u.id !== user.id && u.id !== p.owner_id);
+      const people = who(await this.db.call<User[]>('list_profiles'));
       if (!people.length) return;
       const to = people.map((u) => u.email).join(', ');
-      await this.mailer.send({ ...approvalEmail(p, user.full_name), to, replyTo: user.email });
+      await this.mailer.send({ ...email, to });
       event.detail = `To ${to}`;
     } catch (error) {
       Object.assign(event, { outcome: 'failed', detail: messageOf(error) });
+      if (!(error instanceof NotSetUp)) await this.problems.log({ step: 'alert', message: messageOf(error), user: by?.id, proposal: p.id });
     }
-    await this.log(user, p.id, event).catch((e) => this.logger.warn(`Proposal ${p.id}: ${messageOf(e)}`));
+    await this.log(by, p.id, event).catch((e) => this.logger.warn(`Proposal ${p.id}: ${messageOf(e)}`));
   }
 
   async requestChanges(user: User, id: string, version: number, comment: string) {
@@ -267,15 +306,22 @@ export class ProposalsService {
     await this.change(user, id, { from: ['pending_approval'], version, event }, (p) => {
       refuseOwn(user, p);
       if (p.owner_id === user.id) event.detail = 'Self-approved by an admin';
-      return { status: 'approved', approved_by: user.id, approved_at: new Date() };
+      // A new version, so the client can answer again
+      return { status: 'approved', approved_by: user.id, approved_at: new Date(), client_asked_at: null, client_asked_by: null, client_request: null, client_rejected: false };
     });
     return this.deliver(user, id);
   }
 
+  /** Before the client has it, or for a next version after the client asked for a change or said no. */
   async reopen(user: User, id: string) {
-    await this.change(user, id, { from: ['approved'], event: { action: 'reopen', detail: 'Approval cleared' } }, () => ({
-      status: 'draft', approved_by: null, approved_at: null, last_error: null,
-    }));
+    const event: Event = { action: 'reopen', detail: 'Approval cleared' };
+    await this.change(user, id, { from: ['approved', 'sent'], event }, (p) => {
+      if (p.accepted_at) throw new ConflictException('The client has approved this proposal, so its text cannot change. Save a separate proposal instead.');
+      if (p.status === 'sent' && !p.client_asked_at) throw new ConflictException('This proposal is already sent. It can only be revised when the client asks for a change or rejects it on their page.');
+      if (p.link_closed_at) throw new ConflictException('The client’s link is closed. Open it again first, because the updated version goes out with the same link.');
+      if (p.client_asked_at) event.detail = `${p.client_rejected ? 'For a new offer, because the client rejected this one' : 'To make the change the client asked for'}. Approval cleared`;
+      return { status: 'draft', approved_by: null, approved_at: null, last_error: null };
+    });
     return this.detail(user, id);
   }
 
@@ -312,6 +358,7 @@ export class ProposalsService {
       await this.log(user, id, { action: 'send', outcome: 'refused', detail: why });
       throw new ConflictException(`This proposal cannot be sent. ${why}`);
     }
+    if (p.client_asked_at) throw new ConflictException(`The client ${p.client_rejected ? 'rejected this version' : 'asked for a change'}, so this version is not sent again. Revise the proposal first.`);
     return this.deliver(user, id);
   }
 
@@ -326,16 +373,18 @@ export class ProposalsService {
     let step = 'pdf';
     try {
       const pdf = await renderPdf({ ...p, content: p.content!, draft: false });
+      const locked = p.share_password ? await renderPdf({ ...p, content: p.content!, draft: false, password: p.share_password }) : pdf;
       await done('pdf', `${Math.ceil(pdf.length / 1024)} KB`);
       step = 'storage';
       await this.files.put(pdfPath, pdf, 'application/pdf');
       await done('storage');
       step = 'email';
-      await this.mailer.send({ ...clientEmail(p), replyTo: repliesTo(p, user) });
+      await this.mailer.send({ ...clientEmail(p), replyTo: repliesTo(p, user), attachments: [{ filename: pdfName(p.company_name), content: locked, contentType: 'application/pdf' }] });
     } catch (error) {
       if (error instanceof StepError) step = error.step;
       const maybeSent = error instanceof MailError && error.maybeSent;
       await this.deliveryFailed(user, id, step, messageOf(error), maybeSent, maybeSent ? 'sending' : 'approved');
+      if (!(error instanceof NotSetUp)) await this.problems.log({ step, message: messageOf(error), user: user.id, proposal: id });
       return this.detail(user, id);
     }
 
@@ -375,21 +424,60 @@ export class ProposalsService {
 
   // ---- the client's private link
 
-  private async byToken(token: string) {
+  private async opened({ token, password, ip }: Visit) {
     const p = await this.db.call<Proposal | null>('proposal_by_token', { p_token: token });
-    if (!p?.content) throw new NotFoundException('This proposal link is not available.');
+    if (!p) throw new NotFoundException('This proposal link is not available.');
+    if (!p.share_password) return p; // from before links had passwords
+    if (!password) throw new UnauthorizedException('This proposal needs a password.');
+    // Every try counts, or a guesser would still learn which one is right. The limit per link is high, so that nobody can lock the client out
+    await this.limits.use(`link:${p.id}:${ip}`, 20, LINK_WINDOW);
+    await this.limits.use(`link:${p.id}`, 100, LINK_WINDOW);
+    if (!samePassword(password, p.share_password)) throw new UnauthorizedException('That password is not right. Check it and try again.');
     return p;
   }
 
-  async publicView(token: string) {
-    const { client_name, company_name, salesperson_name, date_of_call, content } = await this.byToken(token);
-    return { client_name, company_name, salesperson_name, date_of_call, content };
+  async publicView(visit: Visit) {
+    return clientView(await this.opened(visit));
   }
 
-  async publicPdf(token: string) {
-    const p = await this.byToken(token);
+  /** The client approves, asks for a change or rejects: once for each version that Koya approved and sent them. */
+  async answer(visit: Visit, answer: Answer): Promise<ReturnType<typeof clientView>> {
+    const { name, edition, says, words = '' } = answer;
+    const p = await this.opened(visit);
+    const said = saidOf(p);
+    if (said === says && (says !== 'change' || p.client_request === words)) return clientView(p); // sent twice
+    if (said === 'yes') throw new ConflictException('This proposal is already approved. If something should change, reply to the email you got it with.');
+    if (said === 'no') throw new ConflictException('You already rejected this version. If you changed your mind, reply to the email you got it with.');
+    if (said === 'change') {
+      throw new ConflictException(says === 'change'
+        ? 'You already asked for a change to this version. To add something, reply to the email you got it with.'
+        : `You asked for a change, so this version can no longer be ${says === 'yes' ? 'approved' : 'rejected'}. We will email you the updated one.`);
+    }
+    if (!canAnswer(p)) throw new ConflictException('This proposal cannot be answered here. Reply to the email you got it with instead.');
+    if (edition !== p.approved_at) throw new ConflictException('This proposal was updated after you opened it. Reload the page to read the latest version.');
+
+    const saved = await this.write<Proposal | null>('change_proposal', {
+      p_id: p.id,
+      p_actor: null,
+      p_seen: p.updated_at,
+      p_set: says === 'yes' ? { accepted_at: new Date(), accepted_by: name } : { client_asked_at: new Date(), client_asked_by: name, client_request: words, client_rejected: says === 'no' },
+      p_events: [{ action: { yes: 'accept', change: 'ask_change', no: 'reject' }[says], detail: words ? `${name}: ${words}` : name }],
+      p_keep_version: true, // the text did not change
+    });
+    if (!saved) return this.answer(visit, answer); // it changed in between, so look again
+    const email = { yes: () => acceptedEmail(saved, name), change: () => requestEmail(saved, name, words), no: () => rejectedEmail(saved, name, words) }[says]();
+    await this.tell(saved, null, 'alert_owner', email, (team) => {
+      const owner = team.filter((u) => u.id === p.owner_id && u.role !== 'removed');
+      return owner.length ? owner : team.filter((u) => u.role === 'admin');
+    });
+    return clientView(saved);
+  }
+
+  async publicPdf(visit: Visit) {
+    const p = await this.opened(visit);
+    if (!p.content) throw new ConflictException('An updated version is on its way. We will email you when it is ready.');
     // Approved but not sent means the delivery stopped, maybe before the file was stored
-    const pdf = p.status === 'approved' ? await renderPdf({ ...p, content: p.content!, draft: false }) : await this.fetch(p.pdf_path!);
+    const pdf = p.status === 'approved' ? await renderPdf({ ...p, content: p.content, draft: false }) : await this.fetch(p.pdf_path!);
     return { company_name: p.company_name, pdf };
   }
 
@@ -428,8 +516,9 @@ export class ProposalsService {
     return saved ? { ...p, ...saved } : this.change(user, id, rule, update);
   }
 
-  private log(user: User, id: string, event: Event) {
-    return this.write<void>('log_events', { p_id: id, p_actor: user.id, p_events: [event] });
+  /** Without a user, it is the client who did it. */
+  private log(user: User | null, id: string, event: Event) {
+    return this.write<void>('log_events', { p_id: id, p_actor: user?.id ?? null, p_events: [event] });
   }
 
   private write<T>(fn: string, args: object) {
@@ -466,6 +555,9 @@ export class ProposalsService {
     return { p, materials };
   }
 
+  /** For the report on what Claude costs. Not worth losing a proposal over, so a failure only goes in the server log. */
+  private used = (user: User, kind: 'read' | 'generate' | 'regenerate', proposal?: string): Used => (use) =>
+    this.db.call<void>('log_use', { p_user: user.id, p_kind: kind, p_use: use, p_proposal: proposal }).catch((e) => this.logger.warn(`A use of Claude was not counted: ${messageOf(e)}`));
   /** Each use of Claude costs money. */
   private payFor = (user: User) => this.limits.use(`claude:${user.id}`, 60, 60 * 60);
   private store = (path: string, bytes: Buffer) =>
@@ -485,6 +577,16 @@ const archived = () => new ConflictException('This proposal is archived. Restore
 /** Whoever has left no longer reads their mail, so then it is the person who sends it. */
 const repliesTo = (p: Pick<Proposal, 'owner_role' | 'owner_email'>, sender: User) => (p.owner_role === 'removed' ? sender.email : p.owner_email);
 const intakeOf = (p: Proposal) => Object.fromEntries(INTAKE_FIELDS.map((f) => [f, p[f]])) as Intake;
+
+const saidOf = (p: Proposal): Answer['says'] | null => (p.accepted_at ? 'yes' : !p.client_asked_at ? null : p.client_rejected ? 'no' : 'change');
+/** Koya approved this version, and the client has not said anything about it yet. */
+const canAnswer = (p: Proposal) => !!p.content && !!p.share_password && !p.archived_at && !saidOf(p);
+/** All that a client gets to see. Without content, it is being revised: the database leaves out what nobody has approved. */
+const clientView = (p: Proposal) => ({
+  client_name: p.client_name, company_name: p.company_name, salesperson_name: p.salesperson_name, date_of_call: p.date_of_call, content: p.content,
+  edition: p.approved_at, accepted_at: p.accepted_at, accepted_by: p.accepted_by,
+  client_asked_at: p.client_asked_at, client_request: p.client_request, client_rejected: p.client_rejected, can_answer: canAnswer(p),
+});
 
 /** Approvers cannot approve their own work. Admins can. */
 function refuseOwn(user: User, p: Proposal) {

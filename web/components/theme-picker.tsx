@@ -27,10 +27,10 @@ export function ThemePicker() {
 
   return (
     <Select value={theme} onValueChange={(next: Theme) => { saveTheme(next); setTheme(next); applyTheme(); }}>
-      <SelectTrigger aria-label="Theme" className="border-transparent bg-transparent px-2.5 hover:bg-muted max-sm:[&>svg:last-child]:hidden dark:bg-transparent dark:hover:bg-muted">
-        <Icon aria-hidden />
+      <SelectTrigger aria-label="Theme" className="w-full justify-start gap-3 border-transparent px-3 font-medium text-foreground/85 hover:text-foreground dark:bg-transparent dark:hover:bg-white/10 [&>svg:first-child]:size-[1.125rem]">
+        <Icon aria-hidden /><span className="grow text-left">{THEMES[theme]}</span>
       </SelectTrigger>
-      <SelectContent position="popper" align="end">
+      <SelectContent position="popper" align="start">
         {Object.entries(THEMES).map(([value, label]) => <SelectItem key={value} value={value}>{label}</SelectItem>)}
       </SelectContent>
     </Select>

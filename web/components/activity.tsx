@@ -13,6 +13,10 @@ const SAID: Record<string, string> = {
   alert: 'Approvers told by email',
   request_changes: 'Changes requested',
   approve: 'Approved',
+  accept: 'Approved by the client',
+  ask_change: 'Change requested by the client',
+  reject: 'Rejected by the client',
+  alert_owner: 'Salesperson told by email',
   reopen: 'Reopened',
   archive: 'Archived',
   restore: 'Restored',
@@ -29,6 +33,7 @@ const FAILED: Record<string, string> = {
   generate: 'Writing the proposal failed',
   regenerate: 'Rewriting a section failed',
   alert: 'Telling the approvers by email failed',
+  alert_owner: 'Telling the salesperson by email failed',
   send: 'Send refused',
   'send pdf': 'Creating the PDF failed',
   'send storage': 'Storing the PDF failed',
@@ -48,7 +53,7 @@ export function Activity({ events }: { events: Proposal['events'] }) {
               <span aria-hidden className="absolute top-1 -left-[0.4375rem] size-3 rounded-full border-2 border-card bg-destructive group-data-[ok=true]:bg-primary" />
               <strong className="font-medium text-destructive group-data-[ok=true]:text-foreground">{words ?? key}</strong>
               {e.detail && <span>{e.detail}</span>}
-              <span className="text-muted-foreground">{e.actor_name}, {dateTime(e.created_at)}</span>
+              <span className="text-muted-foreground">{e.actor_name ?? 'The client’s page'}, {dateTime(e.created_at)}</span>
             </li>
           );
         })}

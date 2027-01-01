@@ -48,7 +48,7 @@ describe('missing information (2, 18)', () => {
   });
   it('closes a gap once its marker is gone', async () => {
     let p = await t.proposal(t.sam, 'draft', partial);
-    p = (await t.sam.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: 'To be agreed: fixed fee.' })).body;
+    p = (await t.sam.put(`/proposals/${p.id}/sections`, { version: p.version, content: { pricing: 'To be agreed: fixed fee.' } })).body;
     expect(p.checks.open_gaps.map((g: { section: string }) => g.section)).toEqual(['timeline']);
   });
   it('keeps the writer’s answer when an attachment could have supplied it', async () => {
@@ -246,7 +246,7 @@ describe('two people with the same client', () => {
   it('tells each who else has a proposal, and opens only what they may see', async () => {
     const sues = await t.proposal(t.sue, 'draft', { ...acme, client_email: 'Jo@Acme.example', company_name: 'Acme Ltd' });
     const sams = await t.proposal(t.sam, 'pending', acme);
-    expect(sams.same_client).toEqual([{ id: null, owner_name: 'Sue', company_name: 'Acme Ltd', status: 'draft', archived_at: null, updated_at: expect.any(String) }]);
+    expect(sams.same_client).toEqual([{ id: null, owner_name: 'Sue', company_name: 'Acme Ltd', status: 'draft', archived_at: null, accepted_at: null, client_asked_at: null, client_rejected: false, updated_at: expect.any(String) }]);
     expect((await t.ava.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: null, owner_name: 'Sue' }]);
     expect((await t.ada.get(`/proposals/${sams.id}`)).body.same_client).toMatchObject([{ id: sues.id }]);
   });
@@ -267,12 +267,34 @@ describe('one section at a time (4)', () => {
     expect(body.text).toBe(t.writer.section);
     expect((await t.sam.get(`/proposals/${p.id}`)).body.content).toEqual(CONTENT);
 
-    const saved = (await t.sam.put(`/proposals/${p.id}/sections/pricing`, { version: p.version, text: body.text }).expect(200)).body;
+    const saved = (await t.sam.put(`/proposals/${p.id}/sections`, { version: p.version, content: { pricing: body.text } }).expect(200)).body;
     expect(saved.content).toEqual({ ...CONTENT, pricing: t.writer.section });
   });
-  it('refuses an unknown section', async () => {
+});
+
+describe('one edit for the whole proposal', () => {
+  const save = (p: { id: string; version: number }, content: object) => t.sam.put(`/proposals/${p.id}/sections`, { version: p.version, content });
+  it('saves every section that changed together, with one line in the log', async () => {
     const p = await t.proposal(t.sam);
-    await t.sam.put(`/proposals/${p.id}/sections/hack`, { version: p.version, text: 'x' }).expect(400);
+    const { body } = await save(p, { pricing: ' $12,000 in two parts ', introduction: 'Hello.' }).expect(200);
+    expect(body.content).toEqual({ ...CONTENT, introduction: 'Hello.', pricing: '$12,000 in two parts' });
+    expect(body.version).toBe(p.version + 1);
+    expect((await t.events(p.id)).slice(2)).toMatchObject([{ action: 'edit', detail: 'Introduction, Pricing' }]); // in reading order
+    await save(p, { timeline: 'From before that save' }).expect(409);
+  });
+  it('saves nothing when one of them cannot be saved', async () => {
+    const p = await t.proposal(t.sam);
+    for (const content of [{ introduction: 'Hello.', pricing: ' ' }, { introduction: 'Hello.', hack: 'x' }, { introduction: 'Hello.', pricing: 'x'.repeat(20_001) }, {}]) await save(p, content).expect(400);
+    expect((await t.sam.get(`/proposals/${p.id}`)).body).toMatchObject({ content: CONTENT, version: p.version });
+  });
+  it('saves the rest when Claude left a section empty', async () => {
+    t.writer.draft = { content: { ...CONTENT, next_steps: '' }, gaps: [], materials_used: [] };
+    const p = await t.proposal(t.sam);
+    expect((await save(p, { introduction: 'Hello.' }).expect(200)).body.content).toMatchObject({ introduction: 'Hello.', next_steps: '' });
+  });
+  it('needs a proposal to be there', async () => {
+    const p = await t.proposal(t.sam, 'intake');
+    await save(p, { introduction: 'Hello.' }).expect(409);
   });
 });
 
