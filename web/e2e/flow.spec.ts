@@ -137,7 +137,7 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await expect(sam.getByText('Waiting for an approver.')).toBeVisible();
   await expect(sam.getByRole('button', { name: 'Approve and send' })).toHaveCount(0);
   await expect(edit(sam)).toHaveCount(0);
-  const password = await passwordOf(sam); // already, so it can reach the client before the email does
+  const password = await passwordOf(sam); // for when it has to be read out or sent by hand
   await sam.context().grantPermissions(['clipboard-read', 'clipboard-write']);
   await sam.getByRole('button', { name: 'Copy' }).click();
   await expect(sam.getByRole('button', { name: 'Copied' })).toBeVisible();
@@ -163,8 +163,7 @@ test('from call notes to a delivered proposal', async ({ browser }) => {
   await expect(ava.getByRole('dialog').getByText('amara@lumen.example')).toBeInViewport({ ratio: 1 });
   await expect(ava.getByRole('dialog').getByRole('button', { name: 'Approve and send' })).toBeInViewport({ ratio: 1 });
   await expect(ava.getByRole('dialog').getByText('sam@koya.example')).toBeVisible(); // who gets the client's reply
-  await expect(ava.getByLabel('Email text')).toContainText('It opens with a password, which Sam will send you separately.');
-  await expect(ava.getByLabel('Email text')).not.toContainText(password);
+  await expect(ava.getByLabel('Email text')).toContainText(`Password: ${password}`);
   await expect(ava.getByRole('dialog').getByText('Lumen Health proposal.pdf, locked with the client’s password')).toBeVisible();
   await shot(ava, '4-approve');
   await ava.getByRole('dialog').getByRole('button', { name: 'Approve and send' }).click();

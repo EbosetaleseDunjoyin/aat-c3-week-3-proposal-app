@@ -8,14 +8,14 @@ Sales proposals took too long to write, and their quality depended on who wrote 
 2. **Draft.** When the details are saved, Claude writes seven sections: introduction, project scope, recommended approach, deliverables, timeline, pricing and next steps.
 3. **Revise.** The salesperson edits the whole proposal at once, or asks Claude to rewrite one section. A rewrite is saved only if they accept it, and the other sections stay as they are.
 4. **Approve.** An approver approves the proposal or sends it back with a comment. The text is locked during review.
-5. **Deliver.** Approval creates and stores a PDF, then emails it to the client with a button to their private page. The salesperson gives them the password for both separately. On the page the client can approve the proposal, ask for a change or reject it.
+5. **Deliver.** Approval creates and stores a PDF, then emails it to the client with a button to their private page and the password for both. On the page the client can approve the proposal, ask for a change or reject it.
 6. **Change.** If the client asks for a change, or Koya makes a new offer after a rejection, the salesperson revises the proposal and an approver approves it again. The client cannot approve until that updated version is out, on the same link.
 
 ## Safeguards
 
 - **Missing information.** Claude is told to ask, not guess. A gap shows as *[To be confirmed]* with a question, and the proposal cannot be submitted until it is filled.
 - **Approval.** The API sends nothing without a saved approval, and the database refuses to mark a proposal as sent without an approver.
-- **The client's copy.** The page and the attached PDF open only with the password, which is never in the email. Repeated guesses on the page are stopped.
+- **The client's copy.** The page and the attached PDF open only with the password, which is in the same email. Repeated guesses on the page are stopped.
 - **Failures.** The page names the step that failed and why. The approval is kept, and *Send again* repeats only the delivery. If the email may already have gone out, the app asks someone to check Gmail first. Admins see everything that went wrong on a *Problems* page, and anyone on the team can report something there.
 - **Duplicates.** A second proposal for the same client and call date is stopped, unless the salesperson chooses to save it separately.
 - **Records.** The list shows which clients have approved, want changes, said no or have not answered, and *Notifications* tells staff when something needs them. Every proposal has a log of who did what and when. Proposals are archived, never deleted.

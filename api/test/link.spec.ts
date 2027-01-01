@@ -69,11 +69,14 @@ describe('the password on the client’s link', () => {
     const back = (await t.ava.post(`/proposals/${p.id}/request-changes`, { version: p.version, comment: 'x' }).expect(201)).body;
     expect((await t.sam.post(`/proposals/${p.id}/submit`, { version: back.version }).expect(201)).body.share_password).toBe(p.share_password);
   });
-  it('is announced in the email, but never in it or in the log', async () => {
+  it('is in the client’s email, but not in the ones to staff or in the log', async () => {
     const p = await sent();
     const [email] = t.mailer.sent;
-    expect(email.text).toContain('It opens with a password, which Sam will send you separately. On that page you can approve the proposal, ask for a change or reject it.');
-    expect(JSON.stringify([t.mailer.sent, t.mailer.alerts, await t.events(p.id)])).not.toContain(p.share_password);
+    expect(email.to).toBe(INTAKE.client_email);
+    expect(email.text).toContain(`\n\nPassword: ${p.share_password}\n\nOn that page you can approve the proposal, ask for a change or reject it.`);
+    expect(email.subject).not.toContain(p.share_password); // shown on a locked phone
+    expect((await t.ava.get(`/proposals/${p.id}`)).body.email.text).toContain(p.share_password); // as the approver sees it beforehand
+    expect(JSON.stringify([t.mailer.alerts, await t.events(p.id)])).not.toContain(p.share_password);
   });
   it('also locks the PDF in the email, and only that one', async () => {
     const p = await sent();
@@ -216,8 +219,7 @@ describe('the client asks for a change', () => {
     const again = await approveAgain(p.id);
     expect(again).toMatchObject({ status: 'sent', client_asked_at: null, client_request: null, share_token: p.share_token, share_password: p.share_password });
     expect(t.mailer.sent[1]).toMatchObject({ to: INTAKE.client_email, subject: 'Updated proposal for Lumen Health' });
-    expect(t.mailer.sent[1].text).toContain('It opens with the same password as before.');
-    expect(t.mailer.sent[1].text).not.toContain(p.share_password);
+    expect(t.mailer.sent[1].text).toContain(`Password: ${p.share_password} (the same as before)`);
     expect(await see(p)).toMatchObject({ content: { timeline: 'From March.' }, can_answer: true, client_asked_at: null });
 
     // A tab that still shows the first version cannot answer for the second

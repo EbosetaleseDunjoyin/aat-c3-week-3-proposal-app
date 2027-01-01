@@ -2,9 +2,9 @@ import { env } from '../config.js';
 
 const page = (path: string) => env('WEB_URL').replace(/\/$/, '') + path;
 
-/** The PDF is locked with the password of the link, or whoever gets hold of the email could read it after all. */
+/** The PDF is locked with the password of the link, so a copy passed on without this email does not open. */
 const attached = (p: { share_password: string | null }) =>
-  `The proposal is also attached as a PDF.${p.share_password ? ' It opens with the same password, typed exactly as you get it, with the capitals and the dash.' : ''}`;
+  `The proposal is also attached as a PDF.${p.share_password ? ' It opens with the same password, typed exactly as it is here, with the capitals and the dash.' : ''}`;
 
 const escaped = (text: string) => text.replace(/[&<>"]/g, (c) => `&#${c.charCodeAt(0)};`);
 
@@ -46,7 +46,7 @@ export function clientEmail(p: Recipient) {
 Thanks again for taking the time to speak with us. Based on our conversation, we have put together a customized proposal for your review.
 
 You can view the proposal here: ${page(`/p/${p.share_token}`)}
-${p.share_password ? `\nIt opens with a password, which ${p.salesperson_name} will send you separately. On that page you can approve the proposal, ask for a change or reject it.\n` : ''}
+${p.share_password ? `\nPassword: ${p.share_password}\n\nOn that page you can approve the proposal, ask for a change or reject it.\n` : ''}
 ${attached(p)}
 
 This document outlines the project scope, timeline, pricing details, and recommended approach.
@@ -74,7 +74,9 @@ We have updated your proposal after your feedback.
 
 You can view it here: ${page(`/p/${p.share_token}`)}
 
-It opens with the same password as before. On that page you can approve the proposal, ask for another change or reject it.
+Password: ${p.share_password} (the same as before)
+
+On that page you can approve the proposal, ask for another change or reject it.
 
 ${attached(p)}
 

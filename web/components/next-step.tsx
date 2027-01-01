@@ -74,7 +74,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload, onGo }: Props
   const linkStatus = p.link_closed_at
     ? <p>The client’s link is closed, so nobody can open it.</p>
     : <p>Anyone who has the client’s link{p.share_password && ' and its password'} can open it. {clientLink}</p>;
-  /** From submitting onwards, so it can be with the client before the email is. */
+  /** From submitting onwards. The email has it too, but staff may have to read it out or send it by hand. */
   const password = p.share_password && !p.link_closed_at && (
     <div className="grid gap-2 rounded-lg border bg-muted p-3">
       <p>Password for the client’s link</p>
@@ -85,7 +85,7 @@ export function NextStep({ proposal: p, unsaved, onChange, reload, onGo }: Props
         </Button>
         <span role="status" className="sr-only">{copied && 'Copied'}</span>
       </div>
-      <p className="text-muted-foreground">{p.sent_at ? `The same as before, so ${p.client_name} should have it already.` : `Send it to ${p.client_name} by phone or WhatsApp, not by email. It opens the page and the PDF in the email.`}</p>
+      <p className="text-muted-foreground">The email to {p.client_name} includes it. It opens the page and the attached PDF.</p>
     </div>
   );
   /** What the client wants changed or why they said no, until the next version is approved. The approver needs it too. */

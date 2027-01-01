@@ -42,7 +42,7 @@ export function ClientProposal({ token, initial }: { token: string; initial: Cli
 
   if (!p) return (
     <Notice title="Open your proposal">
-      <p>Enter the password we sent you separately. If you do not have it yet, reply to the email with this link and we will help.</p>
+      <p>Enter the password from our email. If you do not have it, reply to that email and we will help.</p>
       <form className="grid w-full gap-4" onSubmit={(e) => { e.preventDefault(); run('open', async () => setProposal(await link.open())); }}>
         <Field label="Password">
           <Input value={password} onChange={(e) => setPassword(e.target.value)} required maxLength={50} autoComplete="off" autoCapitalize="characters" spellCheck={false} />

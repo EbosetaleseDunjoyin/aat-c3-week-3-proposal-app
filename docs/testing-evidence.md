@@ -89,7 +89,7 @@
 | 76 | The steps GitHub runs on each push | The install, type check, API tests and build pass in a clean copy on this computer. Not yet run on GitHub |
 | 77 | A client's link without its password, or with a wrong one | Pass: neither the page nor the PDF opens, and nothing about the proposal is in the page. Stopped after 20 tries, and other links still open |
 | 78 | The password typed in small letters, with a space or a long dash | Pass: opens |
-| 79 | The password in emails, the log or the client's page | Pass: in none of them. The email only says that it is coming |
+| 79 | The password in emails, the log or the client's page | Pass: only in the emails to the client, in the text and not in the subject. Not in the ones to staff, the log or the page |
 | 80 | A link from before there were passwords | Pass: opens without one, and cannot be used to approve |
 | 81 | The client approves on their page, twice, or while the email is still going out | Pass: recorded once with the name and time, the salesperson gets one email, and delivery finishes |
 | 82 | The client approves an archived proposal, or through a closed link | Pass: refused |
