@@ -4,7 +4,7 @@ Sales proposals took too long to write, and their quality depended on who wrote 
 
 ## From call to client
 
-1. **Call details.** A salesperson types them in, or uploads a PDF, TXT or MD file and checks what Claude fills in. Supporting files can be attached.
+1. **Call details.** A salesperson types them in, or gives Claude plain-text notes or a PDF, TXT or MD file and checks what it fills in. Supporting files can be attached.
 2. **Draft.** When the details are saved, Claude writes seven sections: introduction, project scope, recommended approach, deliverables, timeline, pricing and next steps.
 3. **Revise.** The salesperson edits the whole proposal at once, or asks Claude to rewrite one section. A rewrite is saved only if they accept it, and the other sections stay as they are.
 4. **Approve.** An approver approves the proposal or sends it back with a comment. The text is locked during review.

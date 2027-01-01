@@ -113,6 +113,7 @@
 | 100 | Claude's cost, also for an answer that could not be used | Pass: counted for the person and the kind of work. A model without a known price is pointed out, not counted as free |
 | 101 | A salesperson or approver opens reports, usage or problems, also by typing the address | Pass: refused, and nothing is shown |
 | 102 | The menu and the new pages at 360, 390, 768, 1024 and 1280 pixels | Pass: nothing sticks out. On small screens the menu keeps the keyboard inside it, and closes with Escape or after a choice |
+| 103 | Notes typed as plain text on the new-proposal page | Pass: they fill in only the empty boxes, and are attached as they read when saved. Notes about another client are not mixed in. If they cannot be attached, they are downloaded instead of lost |
 
 ## Live Claude results
 

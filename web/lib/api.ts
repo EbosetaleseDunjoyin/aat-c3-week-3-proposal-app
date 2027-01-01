@@ -134,7 +134,7 @@ export const api = {
 };
 
 /** Saves a file on this computer. */
-function keep(file: Blob, name: string) {
+export function keep(file: Blob, name: string) {
   const url = URL.createObjectURL(file);
   Object.assign(document.createElement('a'), { href: url, download: name }).click();
   setTimeout(() => URL.revokeObjectURL(url), 10_000);

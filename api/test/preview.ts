@@ -28,11 +28,11 @@ t.writer.generate = async ({ intake }, used) => {
     materials_used: [],
   };
 };
-t.writer.read = async ({ name }, used) => {
+t.writer.read = async ({ name, text = '' }, used) => {
   await pause(800);
   await used?.(t.writer.use);
-  // A file with "freight" in its name stands in for one about another client, and "menu" for one that has nothing to do with a call
-  if (name.includes('freight')) return { ...t.writer.found, client_name: 'Chidi Eze', client_email: 'chidi@freight.example', company_name: 'Harbour Freight Ltd' };
+  // A file with "freight" in its name, or notes with the word in them, stand in for one about another client, and "menu" for one that has nothing to do with a call
+  if (`${name} ${text}`.includes('freight')) return { ...t.writer.found, client_name: 'Chidi Eze', client_email: 'chidi@freight.example', company_name: 'Harbour Freight Ltd' };
   return name.includes('menu') ? Object.fromEntries(Object.keys(t.writer.found).map((k) => [k, ''])) as typeof t.writer.found : t.writer.found;
 };
 t.writer.regenerate = async ({ content, section, instruction }, used) => {

@@ -832,7 +832,7 @@ test('a PDF fills in the call details, chosen or dropped, without touching what 
   // Let go beside the area, the browser would open the file. The small test browser never does, so ask whether it was told not to
   await sam.evaluate(() => addEventListener('drop', (e) => { document.body.dataset.drop = e.defaultPrevented ? 'stopped' : 'allowed'; }));
   const body = sam.locator('body');
-  for (const missed of [sam.getByRole('heading', { name: 'Fill in from a file' }), sam.getByLabel('Project scope')]) {
+  for (const missed of [sam.getByRole('heading', { name: 'Fill in from notes or a file' }), sam.getByLabel('Project scope')]) {
     await drag(file('call.pdf'), missed);
     await expect(body).toHaveAttribute('data-drop', 'stopped');
     await body.evaluate((el) => delete el.dataset.drop);
@@ -921,6 +921,98 @@ test('a PDF fills in the call details, chosen or dropped, without touching what 
   await sam.getByRole('link', { name: 'LUMEN', exact: true }).click();
   await expect(sam.getByLabel('What the client needs')).toHaveValue('New staff wait three weeks for access.');
   await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
+});
+
+test('notes typed as plain text fill in the call details and are attached', async ({ browser }) => {
+  const sam = await as(browser, 'sue'); // Sam’s ten sign-ins are used up by the other tests
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  const notes = sam.getByLabel('Your notes');
+  const fill = sam.getByRole('button', { name: 'Fill in from these notes' });
+  const answer = (ok: boolean) => sam.waitForEvent('dialog').then(async (d) => { const said = d.message(); await (ok ? d.accept() : d.dismiss()); return said; });
+  const chooseFile = (name: string) => sam.getByLabel('Choose a file').setInputFiles({ name, mimeType: 'text/plain', buffer: Buffer.from('From the call.') });
+  const clear = () => expect(async () => {
+    const [last, save] = [(await sam.getByText(/^Not in your notes/).boundingBox())!, (await sam.getByRole('button', { name: 'Save and write the proposal' }).boundingBox())!];
+    expect(last.y + last.height).toBeLessThan(save.y - 12); // the edge of the bar they are in
+  }).toPass({ timeout: 5000 });
+  await expect(fill).toBeDisabled();
+  await notes.fill('  ');
+  await expect(fill).toBeDisabled();
+
+  await sam.getByLabel('Project scope').fill('My own words.');
+  await notes.fill('Spoke to Amara at Lumen.\nNew staff wait 3 weeks for access.');
+  await fill.click();
+  await expect(sam.getByText(/^Filled in from your notes: Client name, Company/)).toBeVisible();
+  await expect(sam.getByText('Kept what you wrote in: Project scope.')).toBeVisible();
+  await expect(sam.getByText('Not in your notes: Client email, Timeline.')).toBeVisible();
+  await expect(sam.getByLabel('Project scope')).toHaveValue('My own words.');
+  await clear();
+  await shot(sam, '50-notes');
+
+  // Notes about another client are not mixed in, and it says that they are still there
+  await notes.fill('The freight people want a tracker.');
+  let asked = answer(false);
+  await fill.click();
+  expect(await asked).toContain('Your notes are about Harbour Freight Ltd, but this form is for Lumen Health.');
+  await expect(sam.getByText(/Nothing was filled in. Clear the notes if they do not belong here/)).toBeVisible();
+  await expect(sam.getByLabel('Company', { exact: true })).toHaveValue('Lumen Health');
+
+  // What is attached is what the notes say when it is saved, next to a file
+  await notes.fill('Spoke to Amara at Lumen.\nStart in March – not before. ₦4m');
+  await chooseFile('brief.txt');
+  await expect(sam.getByText('Attached when you save: brief.txt', { exact: true })).toBeVisible();
+  await sam.getByLabel('Company', { exact: true }).fill('Lumen Notes');
+  await sam.getByLabel('Client email').fill('amara@notes.example');
+  await sam.getByRole('button', { name: 'Save and write the proposal' }).click();
+  await expect(sam.getByRole('heading', { name: 'Lumen Notes', level: 1 })).toBeVisible();
+  await expect(edit(sam)).toBeEnabled(); // written from them
+  const attached = sam.getByRole('button', { name: /^Download .*\.txt$/ });
+  await expect(attached).toHaveText(['Call notes.txt', 'brief.txt']);
+  const [saved] = await Promise.all([sam.waitForEvent('download'), attached.first().click()]);
+  expect(readFileSync(await saved.path(), 'utf8')).toBe('Spoke to Amara at Lumen.\nStart in March – not before. ₦4m');
+  await sam.getByRole('button', { name: 'Call details' }).click();
+  await expect(sam.getByLabel('Choose a file')).toBeAttached();
+  await expect(notes).toHaveCount(0); // here they go under the supporting material
+
+  // A file about another client starts the form again, and takes the notes about the first one with it
+  await goTo(sam, 'Proposals');
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  await notes.fill('Amara wants a portal.');
+  await sam.getByLabel('Company', { exact: true }).fill('Lumen');
+  asked = answer(true);
+  await chooseFile('freight.txt');
+  expect(await asked).toContain('Everything in the form is replaced, and your notes are removed.');
+  await expect(sam.getByLabel('Company', { exact: true })).toHaveValue('Harbour Freight Ltd');
+  await expect(notes).toHaveValue('');
+  // And the other way round
+  await sam.getByLabel('Company', { exact: true }).fill('Lumen');
+  await notes.fill('The freight people want a tracker.');
+  asked = answer(true);
+  await fill.click();
+  expect(await asked).toContain('Everything else in the form is replaced.');
+  await expect(sam.getByText(/^Filled in from your notes/)).toBeVisible();
+  await expect(sam.getByText(/^Attached when you save/)).toHaveCount(0);
+  await expect(notes).toHaveValue('The freight people want a tracker.');
+
+  // When they cannot be attached, the only copy of what was typed is not lost
+  await sam.route('**/materials', (route) => route.abort());
+  await sam.getByLabel('Company', { exact: true }).fill('Lost Notes');
+  await sam.getByLabel('Client email').fill('chidi@lost.example');
+  const copy = sam.waitForEvent('download');
+  asked = answer(true);
+  await sam.getByRole('button', { name: 'Save without writing' }).click();
+  expect(await asked).toContain('Your notes were downloaded to this computer instead.');
+  expect(readFileSync(await (await copy).path(), 'utf8')).toBe('The freight people want a tracker.');
+  await expect(sam.getByRole('heading', { name: 'Lost Notes', level: 1 })).toBeVisible();
+
+  // On a phone as well, what came of it is in view and not behind the save buttons
+  await sam.unroute('**/materials');
+  await sam.setViewportSize({ width: 360, height: 740 });
+  await goTo(sam, 'Proposals');
+  await sam.getByRole('link', { name: 'New proposal' }).click();
+  await notes.fill('Spoke to Amara at Lumen.\nNew staff wait 3 weeks for access.');
+  await fill.click();
+  await clear();
+  await shot(sam, '51-notes-phone');
 });
 
 test('going back from a new proposal asks first when something is typed', async ({ browser }) => {
