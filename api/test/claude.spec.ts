@@ -52,7 +52,7 @@ it('asks Claude for structured output, with attachments first and the client ema
   expect(result).toEqual(draft);
   const [body] = requests;
   expect(body.model).toBe(MODEL);
-  expect(body.output_config).toMatchObject({ effort: 'xhigh', format: { type: 'json_schema' } });
+  expect(body.output_config).toMatchObject({ effort: 'low', format: { type: 'json_schema' } });
   const [text, pdf, prompt] = body.messages[0].content;
   expect(text).toMatchObject({ type: 'document', title: 'notes', source: { type: 'text', data: 'Lagos' } });
   expect(pdf).toMatchObject({ source: { media_type: 'application/pdf' }, cache_control: { type: 'ephemeral' } });
@@ -116,9 +116,10 @@ describe('what a use costs', () => {
     await expect(new ClaudeWriter().read({ name: 'a', text: 'b' }, used)).rejects.toThrow(/declined/);
     reply = { status: 529, body: { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } } };
     await expect(new ClaudeWriter().read({ name: 'a', text: 'b' }, used)).rejects.toThrow(/busy/); // no answer, so nothing to pay
-    expect(uses).toEqual(Array(2).fill({ model: MODEL, input_tokens: 13_000, output_tokens: 6_000, cost_usd: expect.closeTo(0.003425, 9) }));
+    expect(uses).toEqual(Array(2).fill({ model: MODEL, input_tokens: 13_000, output_tokens: 6_000, cost_usd: expect.closeTo(0.0675, 9) }));
   });
   it('goes up for a long prompt, and is unknown for a model without a price', () => {
+    expect(costOf(MODEL, { input_tokens: 2_000, output_tokens: 1_200 })).toBeCloseTo(0.016, 9); // the one in use always has a price
     expect(costOf('claude-haiku-5-5', { input_tokens: 100_000, output_tokens: 1_000 })).toBeCloseTo(0.0105, 9);
     expect(costOf('claude-haiku-5-5', { input_tokens: 100_001, output_tokens: 1_000 })).toBeCloseTo(0.0525005, 9);
     expect(costOf('claude-sonnet-5-5', { input_tokens: 1_000_000, output_tokens: 100_000 })).toBeCloseTo(3, 9);

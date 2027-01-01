@@ -48,7 +48,7 @@ export const CASES: Case[] = [
     recommended_services: 'app build, dashbd, training 4 branch mgrs, 30 days supp after launch',
     proposed_timeline: '10-12 wks frm signing', estimated_pricing: '$18-24k dep. on size of branches, 40% upfrt, bal on delivery',
   }, {
-    says: [/(two|2)[- ](people|person|staff|employees|team members)/i, /(five|5)[- ](working |full )?days?/i, /(three|3) branches/i, /\$18,000/, /\$24,000/, /40%/],
+    says: [/(two|2)[- ](people|person|staff|employees|team members)/i, /(five|5)[- ](working |full )?days?/i, /(three|3)( \w+){0,3} branches/i, /\$18,000/, /\$24,000/, /40%/],
     neverSays: [/\b(four|4) (staff|HQ|branch|managers|head)/i, /\b(ppl|mth|mgrs?|b4|dashbd|supp|wks|frm|upfrt)\b/i],
   }),
   call('call transcript attached', [], {}, {

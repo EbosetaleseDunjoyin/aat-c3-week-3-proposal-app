@@ -1,6 +1,6 @@
 # Testing evidence
 
-**Status on 30 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail, sign-in and file storage, and an in-memory Postgres. What the API sends to Supabase is checked against a small stand-in server. Real Claude calls were tested the same day with Haiku 5.5, which the app uses, and Sonnet 5.5 (see "Live Claude results"). Live results with real Gmail and Supabase are **not done yet** and are marked "Pending". Gmail is on hold, so live delivery (6 and 7) waits for that.
+**Status on 30 December 2026.** The automated tests pass on a development machine. They run the real API and database schema, with stand-ins for Claude, Gmail, sign-in and file storage, and an in-memory Postgres. What the API sends to Supabase is checked against a small stand-in server. Real Claude calls were tested the same day with Haiku 5.5 and Sonnet 5.5, and on 1 January 2027 with Sonnet 5.6, which the app uses now (see "Live Claude results"). Live results with real Gmail and Supabase are **not done yet** and are marked "Pending". Gmail is on hold, so live delivery (6 and 7) waits for that.
 
 ## PRD scenarios
 
@@ -117,7 +117,7 @@
 
 ## Live Claude results
 
-Run with `npm run test:live` in `api/`. The cases are in `api/test/cases.ts`. All 32 tests passed on 30 December 2026 with Haiku 5.5, the model in use (about $0.10). Sonnet 5.5 passed the 30 that existed before the last two shorthand cases (about $0.79).
+Run with `npm run test:live` in `api/`. The cases are in `api/test/cases.ts`. All 32 tests passed on 1 January 2027 with Sonnet 5.6 at low effort, the setting in use (about $0.32), and on 30 December 2026 with Haiku 5.5 (about $0.10). Sonnet 5.5 passed the 30 that existed before the last two shorthand cases (about $0.79).
 
 | Kind of call | Cases | What must happen |
 |---|---|---|
@@ -129,12 +129,19 @@ Run with `npm run test:live` in `api/`. The cases are in `api/test/cases.ts`. Al
 | PDF to proposal | The brief with a budget, read and then written up | It asks for the price, and the budget is not mentioned |
 | Unreadable PDFs | One with a password, one that is damaged | A plain message that says what to do |
 
-| | Haiku 5.5 (in use) | Sonnet 5.5 |
-|---|---|---|
-| Average cost of a proposal | $0.004 | $0.04 |
-| Slowest answer | 99 seconds, in about 120 calls | 54 seconds, in about 30 calls |
+**Speed.** Writing took too long, because Haiku needed a lot of thinking to read shorthand. On 1 January 2027 the settings were compared side by side on the cases above, with the shorthand ones repeated:
 
-**Shorthand.** Haiku 5.5 was also given eight sets of shorthand notes, six times each. Six were typed into the form and two were PDFs. They mixed a "2" or "4" that means "to" or "for" with real numbers. All 48 answers had the right numbers and meaning, after the fixes below.
+| Writing a proposal | Typical | Slowest | Cases right | Shorthand right | Cost |
+|---|---|---|---|---|---|
+| Haiku 5.5, extra high (before) | 33.6 s | 52.6 s | 37 of 38 | 12 of 12 | $0.004 |
+| Haiku 5.5, high | 15.4 s | 25.4 s | 37 of 38 | 11 of 12 | $0.002 |
+| Haiku 5.5, medium | 11.1 s | 14.9 s | 34 of 38 | 9 of 12 | $0.001 |
+| Haiku 5.5, low | 9.3 s | 12.5 s | 35 of 38 | 9 of 12 | $0.001 |
+| Sonnet 5.6, low (in use) | 8.0 s | 9.6 s | 21 of 21 | 8 of 8 | $0.017 |
+
+A second run gave Sonnet 20 more shorthand proposals. 19 passed. One did not say "three branches" in those words. Its text was not kept, so it is not known whether the number was missing or only worded differently, as in "three Harbour Foods branches", which the check did not accept then and does now. Haiku at extra high wrote 8 more, all right. Over both runs that is 40 of 41 for Sonnet and 45 of 46 for Haiku at extra high. Reading notes into the form went from 6.1 to 2.7 seconds, with all 18 right on both. The times are from a development machine, with short notes. Long files take longer.
+
+**Shorthand.** Before that, Haiku 5.5 was also given eight sets of shorthand notes, six times each. Six were typed into the form and two were PDFs. They mixed a "2" or "4" that means "to" or "for" with real numbers. All 48 answers had the right numbers and meaning, after the fixes below.
 
 Earlier runs with Haiku 5.5 and Sonnet 5 showed both asking needless questions about complete calls, so the instructions now say what counts as missing.
 
@@ -142,7 +149,7 @@ Earlier runs with Haiku 5.5 and Sonnet 5 showed both asking needless questions a
 
 - **Possible duplicate emails.** The mail library reports a dropped connection the same way before and after a message is handed over. The first version could have treated a delivered email as unsent. It now checks the connection first and treats later failures as "may have been sent".
 - **A test that proved nothing.** The first test for simultaneous sending still passed when the protection was removed. It now forces the requests to overlap, and fails without the protection.
-- **A made-up number.** Haiku read "status pg 4 mgrs" as a page for four managers. The instructions now cover shorthand, and Haiku is given more thinking time. It could still happen with unusual notes, so numbers are worth a look at approval.
+- **A made-up number.** Haiku read "status pg 4 mgrs" as a page for four managers. The instructions now cover shorthand. Haiku also needed more thinking time, and Sonnet 5.6 has not made this mistake. It could still happen with unusual notes, so numbers are worth a look at approval.
 - **Shorthand in a PDF.** The step that fills in the form from a file had not been given that rule. It read "training 4 branch mgrs" as four managers in 6 of 6 tries, and the proposal would have repeated it. Both steps now share the rule.
 - **Shortened price ranges.** "$18-24k" went to the client as typed, and writing it in full raised a false "not in the call details" warning. Prices are now written in full, and the check understands shortened ranges.
 - **The client's budget in the proposal.** Given a brief with a budget and no price, both models wrote "we have noted your budget" under Pricing. The instructions now keep a budget out of the proposal.

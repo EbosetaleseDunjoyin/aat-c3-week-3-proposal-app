@@ -3,7 +3,7 @@ import { Anthropic } from '@anthropic-ai/sdk';
 import { zodOutputFormat } from '@anthropic-ai/sdk/helpers/zod';
 import { Injectable, Logger } from '@nestjs/common';
 import { z } from 'zod';
-import { env, MODEL } from '../config.js';
+import { EFFORT, env, MODEL } from '../config.js';
 import { StepError } from '../errors.js';
 import { READ_FIELDS, SECTION_KEYS, SECTIONS } from '../proposals/sections.js';
 import { costOf, promptOf } from './price.js';
@@ -127,8 +127,7 @@ export class ClaudeWriter extends Writer {
         model: MODEL,
         max_tokens: 32_000, // thinking counts too, and the longest tested answer used 16,500
         thinking: { type: 'adaptive' },
-        // Below xhigh, Haiku sometimes reads the "4" in "status page 4 managers" as a number.
-        output_config: { effort: 'xhigh', format: zodOutputFormat(schema) },
+        output_config: { effort: EFFORT, format: zodOutputFormat(schema) },
         system,
         messages: [{ role: 'user', content: [...attachments, { type: 'text', text: prompt }] }],
       });

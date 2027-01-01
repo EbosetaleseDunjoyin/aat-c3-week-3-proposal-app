@@ -10,6 +10,7 @@ interface Usage {
 const PRICES: Record<string, { input: number; output: number; read: number; above?: { prompt: number; times: number } }> = {
   'claude-haiku-5-5': { input: 0.1, output: 0.5, read: 0.01, above: { prompt: 100_000, times: 5 } },
   'claude-sonnet-5-5': { input: 2, output: 10, read: 0.1 },
+  'claude-sonnet-5-6': { input: 2, output: 10, read: 0.1 },
 };
 const CACHING = 1.25; // keeping something for five minutes costs this much more than reading it
 

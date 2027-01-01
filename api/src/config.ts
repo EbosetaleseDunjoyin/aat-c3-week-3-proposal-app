@@ -1,4 +1,6 @@
-export const MODEL = process.env.CLAUDE_MODEL || 'claude-haiku-5-5';
+export const MODEL = process.env.CLAUDE_MODEL || 'claude-sonnet-5-6';
+/** How much Claude thinks, which is most of the wait. Below xhigh, Haiku sometimes reads the "4" in "status pg 4 mgrs" as a number. Sonnet does not, even at low. */
+export const EFFORT = MODEL.includes('haiku') ? 'xhigh' : 'low';
 
 const REQUIRED = ['WEB_URL', 'SUPABASE_URL', 'SUPABASE_SECRET_KEY', 'ANTHROPIC_API_KEY'] as const;
 

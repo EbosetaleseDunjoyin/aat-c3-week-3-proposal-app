@@ -161,7 +161,7 @@ export default function Workspace() {
           </div>
         </div>
       </div>
-      {writing && <p className="rounded-lg border border-primary/30 bg-accent px-4 py-3 text-sm text-accent-foreground" role="status">Claude is writing the proposal. This can take a minute or two, so keep this page open.</p>}
+      {writing && <p className="rounded-lg border border-primary/30 bg-accent px-4 py-3 text-sm text-accent-foreground" role="status">Claude is writing the proposal. This usually takes well under a minute, so keep this page open.</p>}
       <Problem>{error}</Problem>
 
       {/* On a phone the next step and attachments come first, then the document, then the activity */}

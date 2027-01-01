@@ -8,13 +8,13 @@ Koya's sales team writes each proposal by hand after a discovery call. It is slo
 
 **You decided**
 - Next.js, NestJS, Supabase, Vercel-style hosting, email through Gmail with an app password.
-- Claude Haiku 5.5 generates the proposals.
+- Claude generates the proposals. Haiku 5.5 did at first. Since 1 January 2027 it is Sonnet 5.6, because you found the writing too slow and asked for the fastest setting that reads shorthand correctly.
 - Roles and permissions. Admins are super admins and can approve anything, including their own proposals.
 - Approving a proposal emails the private link to the client straight away.
 
 **My calls, please correct any that are wrong**
 - **One model does the writing.** It writes the proposal content that fills both the PDF and the private page. Ordinary code then builds the PDF file and creates the link, because a link must be random and unguessable, and the PDF must match the approved text exactly.
-- The model is `claude-haiku-5-5`, held in one setting (`CLAUDE_MODEL`). A proposal costs about $0.004, against about $0.04 with `claude-sonnet-5-5`. Run `npm run test:live` before switching.
+- The model is `claude-sonnet-5-6` at `low` effort, held in one setting (`CLAUDE_MODEL`). A proposal costs about $0.017 and takes about 8 seconds, against $0.004 and 34 seconds with `claude-haiku-5-5`, which needs `xhigh` effort to read shorthand and gets it when it is chosen. Run `npm run test:live` before switching.
 - The email carried the link only, as in your template. Since 1 January 2027 it also carries the PDF, at your request. It is locked with the password of the link. The password was given separately at first. Later that day you asked for it in the email too, so the email alone is now enough to open the proposal and answer it.
 - An approver who is not an admin cannot approve a proposal they own.
 - Admins still submit before approving, so every proposal has the same record. An admin approving their own is marked "self-approved" in the log.
@@ -30,7 +30,7 @@ Koya's sales team writes each proposal by hand after a discovery call. It is slo
 
 ```
 Browser ── Next.js (web/) ── Bearer token ──> NestJS (api/) ──> Supabase Postgres, Auth, Storage
-Client  ── /p/<private token> ─────────────>      ├──> Claude (claude-haiku-5-5)
+Client  ── /p/<private token> ─────────────>      ├──> Claude (claude-sonnet-5-6)
                                                   └──> Gmail SMTP
 ```
 
@@ -139,7 +139,7 @@ docs/     design.md  testing-evidence.md  documentation.md  guide.md
 ```
 
 Implementation notes:
-- **Claude:** `@anthropic-ai/sdk` with a zod schema, adaptive thinking and `effort: high`. Any stop reason other than `end_turn` (refusal, cut-off) becomes a clear, retryable error. Set a 130 s timeout with one retry so it stays inside Vercel's 300 s.
+- **Claude:** `@anthropic-ai/sdk` with a zod schema, adaptive thinking and `effort: low` (`xhigh` for Haiku). Any stop reason other than `end_turn` (refusal, cut-off) becomes a clear, retryable error. Set a 130 s timeout with one retry so it stays inside Vercel's 300 s.
 - **Database:** the API calls functions in `supabase/schema.sql` through `supabase-js`, so it needs no database URL. `supabase-js` has no transactions, but each function is one, so a change and its log lines are saved together. Only the secret key may call them. Edits and approvals check `version`, so nobody overwrites a newer edit or approves text they did not see.
 - **Repeated requests:** approving, sending and editing check the status or `version`, so a repeat is refused and cannot act twice. Creating a proposal or attachment takes an `Idempotency-Key` header, a UUID that becomes its id. The web app sends the same key again when a request got no clear answer.
 - **Passwords:** `POST /me/password` checks the current one and answers with a new session, because Supabase ends every session when a password changes. `POST /users/:id/password` is for admins, and not for their own.
